@@ -3,7 +3,8 @@
 # reconstruction identity, linearity, BC-kind split and absence of warnings.
 using PDEBase, Symbolics, Test
 using PDEBase: VariableMap, all_ivs, d_orders, parse_bcs, indvars, LowerBoundary,
-    UpperBoundary, InterfaceBoundary, isupper
+    UpperBoundary, InterfaceBoundary, PieceBoundary, BoundaryPiece, NormalDerivative,
+    spatial_domain, isupper
 using PDEBase.StrongForm: StrongFormAnalysis, Weighted, analyse, declared_fields
 using Base.CoreLogging: Warn, with_logger
 using Symbolics: Differential, unwrap
@@ -11,6 +12,7 @@ using SymbolicUtils: iscall, operation, arguments
 import PDESystemLibrary
 
 include(joinpath(@__DIR__, "shared", "strongform_identity.jl"))
+include(joinpath(@__DIR__, "shared", "library_corpus.jl"))
 
 const THIRD = "third-order operator needs a mixed or C¹ formulation"
 const FOURTH = "fourth-order operator needs a mixed or C¹ formulation"
@@ -44,7 +46,10 @@ Base.rand(d::Draws) = (d.k += 1; mod(0.5 + d.k * 0.6180339887498949, 1.0))
 struct LibraryTime <: PDEBase.AbstractEquationSystemDiscretization
     t::Any
 end
-PDEBase.get_time(d::LibraryTime) = d.t
+struct LibraryMeshTime <: PDEBase.AbstractMeshDiscretization
+    t::Any
+end
+PDEBase.get_time(d::Union{LibraryTime, LibraryMeshTime}) = d.t
 
 """
 A library system preprocessed in `symbolic_discretize`'s order, with its `VariableMap` and
@@ -56,9 +61,11 @@ function library_setup(sys)
     PDEBase.cardinalize_eqs!(sys)
     sys, replaced = PDEBase.make_pdesys_compatible(sys)
     it = findfirst(iv -> Symbol(iv) == :t, sys.ivs)
-    v = VariableMap(sys, LibraryTime(it === nothing ? nothing : sys.ivs[it]); replaced_vars = replaced)
+    t = it === nothing ? nothing : sys.ivs[it]
+    disc = ismeshsystem(sys) ? LibraryMeshTime(t) : LibraryTime(t)
+    v = VariableMap(sys, disc; replaced_vars = replaced)
     orders = Dict(x => d_orders(x, sys.bcs) for x in all_ivs(v))
-    return sys, v, parse_bcs(sys.bcs, v, orders)
+    return sys, v, parse_bcs(sys.bcs, v, orders, disc)
 end
 
 # Parameter slots: a Pair stands for its key, an array parameter for its elements column-major.
@@ -72,7 +79,7 @@ function params(v)
 end
 # Field f is the f-th dependent variable in the order the system declares them.
 fieldops(sys, v) = Any[operation(unwrap(u)) for u in declared_fields(sys, v)]
-hasderivative(ex) = (ex = unwrap(ex); iscall(ex) && (operation(ex) isa Differential || any(hasderivative, arguments(ex))))
+hasderivative(ex) = (ex = unwrap(ex); iscall(ex) && (operation(ex) isa Union{Differential, NormalDerivative} || any(hasderivative, arguments(ex))))
 depends(ex, syms) = any(s -> any(isequal(unwrap(s)), Symbolics.get_variables(ex)), syms)
 
 hessian_index(f, d, e, dim) = ((f - 1) * dim + d - 1) * dim + e
@@ -129,7 +136,8 @@ end
 function random_state(rng, slots, v)
     vals = Dict{Num, Float64}()
     draw() = 0.5 + rand(rng)
-    inside(x) = ((lo, hi) = v.intervals[x]; lo + (hi - lo) * (0.1 + 0.8 * rand(rng)))
+    # A mesh coordinate has no interval; the library's mesh is the unit square.
+    inside(x) = ((lo, hi) = get(v.intervals, x, (0.0, 1.0)); lo + (hi - lo) * (0.1 + 0.8 * rand(rng)))
     for (d, x) in enumerate(indvars(v))
         vals[slots.X[d]] = inside(x)
     end
@@ -162,17 +170,22 @@ function isaffine(exs, slots, rng, base)
     return true
 end
 
-# Spatial conditions by syntactic kind: (iv, side, :essential | :natural), and the periodic count.
+facekey(face) = (string(face.iv), face.side)
+facekey(piece::BoundaryPiece) = (string(piece.name), :piece)
+
+# Spatial conditions by syntactic kind: (facekey..., :essential | :natural), and the periodic count.
 function syntactic_bcs(v, bmap)
     kinds = Tuple{String, Symbol, Symbol}[]
     nperiodic = 0
+    kindof(b) = hasderivative(b.eq.lhs - b.eq.rhs) ? :natural : :essential
     for (_, bykey) in bmap, (x, bs) in bykey, b in bs
         v.time !== nothing && isequal(x, v.time) && continue
         if b isa InterfaceBoundary
             isupper(b) || (nperiodic += 1)
         elseif b isa Union{LowerBoundary, UpperBoundary}
-            kind = hasderivative(b.eq.lhs - b.eq.rhs) ? :natural : :essential
-            push!(kinds, (string(b.x), b isa LowerBoundary ? :lo : :hi, kind))
+            push!(kinds, (string(b.x), b isa LowerBoundary ? :lo : :hi, kindof(b)))
+        elseif b isa PieceBoundary
+            push!(kinds, (facekey(b.piece)..., kindof(b)))
         end
     end
     return sort(kinds), nperiodic
@@ -180,8 +193,8 @@ end
 
 function analysed_bcs(a::StrongFormAnalysis)
     kinds = vcat(
-        [(string(bc.piece.iv), bc.piece.side, :essential) for bc in a.essential],
-        [(string(bc.piece.iv), bc.piece.side, :natural) for bc in a.natural]
+        [(facekey(bc.piece)..., :essential) for bc in a.essential],
+        [(facekey(bc.piece)..., :natural) for bc in a.natural]
     )
     return sort(kinds), length(a.periodic)
 end
@@ -204,11 +217,7 @@ const SYSTEMS = PDESystemLibrary.all_systems
 const ORIGINAL = [(copy(sys.eqs), copy(sys.bcs)) for sys in SYSTEMS]
 
 @testset "corpus" begin
-    names = getproperty.(SYSTEMS, :name)
-    # 0.1.10 has 427 systems; 0.1.11 adds :trans_sin.
-    @test count(!=(:trans_sin), names) == 427
-    @test (:trans_sin in names) == (pkgversion(PDESystemLibrary) >= v"0.1.11")
-    @test allunique(names)
+    check_library_corpus(SYSTEMS)
     @test issubset(keys(REJECTED), getproperty.(SYSTEMS, :name))
     @test issubset(PERIODIC ∪ NONLINEAR, getproperty.(SYSTEMS, :name))
     # The Weighted(r²) remedy: the weighted conormal vanishes on r = 0, so Dr(u(t, 0)) ~ 0 is a
@@ -237,6 +246,10 @@ function check_accepted(name, sys, v, bmap, a, logs)
     @test !any(G -> depends(G, vcat(slots.H, slots.Ud)), reduce(vcat, a.flux))
     rng = Draws(0)
     bases = [random_state(rng, slots, v) for _ in 1:NSTATES]
+    if ismeshsystem(sys)
+        mesh = spatial_domain(v).mesh
+        @test all(vals -> PDEBase.contains_point(mesh, [vals[x] for x in slots.X]), bases)
+    end
     for (k, eq) in enumerate(sys.eqs)
         reference = reference_slots(eq, sys, v, slots)
         divergence = sum(total_derivative(G, i, slots, a.dim) for (i, G) in enumerate(a.flux[k]); init = Num(0))
