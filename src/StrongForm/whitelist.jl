@@ -7,9 +7,14 @@ end
 differentiates_in(ex, s) = iscall(ex) &&
     (operation(ex) isa Differential && isequal(operation(ex).x, s) || any(a -> differentiates_in(a, s), arguments(ex)))
 
+# Symbolics differentiates these in every scalar real argument. They make up most of an
+# expression, so they skip the probe, which creates symbols and differentiates.
+const DIFFERENTIABLE_ARITHMETIC = (+, -, *, /, ^)
+
 # Probes each non-Bool argument selected by `probe` with its own fresh symbol and leaves the
 # others (array indices, Bool conditions) in place, so the call keeps its argument shapes.
 function has_derivative_rules(op, args, probe)
+    any(f -> op === f, DIFFERENTIABLE_ARITHMETIC) && all(a -> symtype(a) <: Real, args) && return true
     probed = findall(a -> !(symtype(a) <: Bool) && probe(a), args)
     fresh = Any[i in probed ? unwrap(Symbolics.variable(gensym())) : args[i] for i in eachindex(args)]
     call = op(Symbolics.wrap.(fresh)...)
