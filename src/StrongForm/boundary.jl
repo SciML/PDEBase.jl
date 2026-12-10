@@ -216,8 +216,8 @@ by `simplify`; a numeric agreement is never accepted (open question O3).
 """
 function match_flux(Φ, B, slots)
     g = slots.G
-    aΦ = [Symbolics.derivative(Φ, gi) for gi in g]
-    aB = [Symbolics.derivative(B, gi) for gi in g]
+    aΦ = _gradcoefs(Φ, slots)
+    aB = _gradcoefs(B, slots)
     any(a -> _depends(a, g), vcat(aΦ, aB)) && return nothing
     i = findfirst(!_iszero, aΦ)
     (i === nothing || all(_iszero, aB)) && return nothing
@@ -256,7 +256,23 @@ function _route_vanishing(Bvolume, flux, faceflux, n, slots, label)
     return e
 end
 
-_gradcoefs(ex, slots) = [Symbolics.derivative(ex, gi) for gi in slots.G]
+# Whether `SymbolicUtils.query` reaches everything in `x` that `derivative` looks at: true of
+# numbers and of calls of functions, not of operators (an `Integral` holds its bounds outside
+# its arguments) or arrays.
+_walkable(x) = SymbolicUtils.symtype(x) <: Number &&
+    (!iscall(x) || operation(x) isa Union{Function, SymbolicUtils.BasicSymbolic})
+
+# There are fields × dimensions gradient slots and `match_flux` runs for every condition and
+# equation, so a slot is differentiated only if it is a subexpression of `ex`, or if `ex` has
+# a part that cannot be searched.
+function _gradcoefs(ex, slots)
+    subexpressions = Set{Any}()
+    unsearchable = SymbolicUtils.query(unwrap(ex)) do x
+        push!(subexpressions, x)
+        !_walkable(x)
+    end
+    return [unsearchable || unwrap(g) in subexpressions ? Symbolics.derivative(ex, g) : Num(0) for g in slots.G]
+end
 _conormal_flux(G, n) = sum(G[d] * n[d] for d in eachindex(n))
 
 """
