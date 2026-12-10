@@ -19,7 +19,10 @@ face_normal(face::BoxFace, sivs) = [isequal(x, face.iv) ? (face.side === :lo ? -
 _normal(face::BoxFace, ctx::SlotContext, slots) = face_normal(face, ctx.sivs)
 _normal(::Piece, ctx::SlotContext, slots) = slots.N
 
-_depends(ex, syms) = any(s -> any(isequal(unwrap(s)), Symbolics.get_variables(ex)), syms)
+function _depends(ex, syms)
+    vars = Symbolics.get_variables(ex)
+    return any(s -> any(isequal(unwrap(s)), vars), syms)
+end
 _iszero(ex) = isequal(Symbolics.simplify(Num(ex)), 0)
 
 # How messages name a location or key, the same however `BoxFace` is imported.
