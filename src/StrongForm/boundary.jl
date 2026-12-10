@@ -257,9 +257,10 @@ function _route_vanishing(Bvolume, flux, faceflux, n, slots, label)
 end
 
 # There are fields × dimensions gradient slots and `match_flux` runs for every condition and
-# equation, so only the slots that occur in `ex` are differentiated.
+# equation, so only the slots that occur in `ex` are differentiated. `issym` makes the search
+# enter calls such as `k(G)`, which by default count as one variable.
 function _gradcoefs(ex, slots)
-    vars = Symbolics.get_variables(ex)
+    vars = Symbolics.get_variables(ex; is_atomic = SymbolicUtils.issym)
     return [unwrap(g) in vars ? Symbolics.derivative(ex, g) : Num(0) for g in slots.G]
 end
 _conormal_flux(G, n) = sum(G[d] * n[d] for d in eachindex(n))

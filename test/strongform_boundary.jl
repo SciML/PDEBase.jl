@@ -52,6 +52,9 @@ end
     @test match_flux(G[1] + exp(-1.0e6 * U^2) * G[2], G[1] - 1, s) === nothing
     # tiny coefficients must not underflow into a false proof
     @test match_flux(1.0e-200 * G[1], 1.0e-200 * (G[1] + G[2]) - 1, s) === nothing
+    # a gradient slot inside a call of a symbolic function still counts
+    @parameters law(..)
+    @test match_flux(G[1], G[1] + law(G[2]) - 1, s) === nothing
     # numeric agreement only sharpens the rejection message
     @test_throws "agree numerically with the conormal of equation 1" route_natural(
         G[1] + tan(U) * G[2] - h, [[G[1] + sin(U) / cos(U) * G[2], 0]], [1, 0], s
