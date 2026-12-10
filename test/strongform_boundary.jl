@@ -55,6 +55,11 @@ end
     # a gradient slot inside a call of a symbolic function still counts
     @parameters law(..)
     @test match_flux(G[1], G[1] + law(G[2]) - 1, s) === nothing
+    # and so does a slot that is itself a call
+    @variables τ γ(τ)
+    called = StateSlots(1, 1, 0)
+    called.G[1] = γ
+    @test isequal(match_flux(γ, γ - 1, called), 1)
     # numeric agreement only sharpens the rejection message
     @test_throws "agree numerically with the conormal of equation 1" route_natural(
         G[1] + tan(U) * G[2] - h, [[G[1] + sin(U) / cos(U) * G[2], 0]], [1, 0], s
