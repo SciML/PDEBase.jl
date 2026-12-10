@@ -60,6 +60,8 @@ end
     called = StateSlots(1, 1, 0)
     called.G[1] = γ
     @test isequal(match_flux(γ, γ - 1, called), 1)
+    # and one that only bounds an integral
+    @test match_flux(G[1], G[1] + Integral(τ ∈ Interval(Num(0), G[2]))(τ) - 1, s) === nothing
     # numeric agreement only sharpens the rejection message
     @test_throws "agree numerically with the conormal of equation 1" route_natural(
         G[1] + tan(U) * G[2] - h, [[G[1] + sin(U) / cos(U) * G[2], 0]], [1, 0], s

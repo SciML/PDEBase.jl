@@ -256,13 +256,22 @@ function _route_vanishing(Bvolume, flux, faceflux, n, slots, label)
     return e
 end
 
+# Whether `SymbolicUtils.query` reaches everything in `x` that `derivative` looks at: true of
+# numbers and of calls of functions, not of operators (an `Integral` holds its bounds outside
+# its arguments) or arrays.
+_walkable(x) = SymbolicUtils.symtype(x) <: Number &&
+    (!iscall(x) || operation(x) isa Union{Function, SymbolicUtils.BasicSymbolic})
+
 # There are fields × dimensions gradient slots and `match_flux` runs for every condition and
-# equation, so only the slots that occur in `ex` are differentiated. A slot occurs if it is any
-# subexpression: `get_variables` would not look inside a call such as `k(G)`.
+# equation, so a slot is differentiated only if it is a subexpression of `ex`, or if `ex` has
+# a part that cannot be searched.
 function _gradcoefs(ex, slots)
     subexpressions = Set{Any}()
-    SymbolicUtils.query(x -> (push!(subexpressions, x); false), unwrap(ex))
-    return [unwrap(g) in subexpressions ? Symbolics.derivative(ex, g) : Num(0) for g in slots.G]
+    unsearchable = SymbolicUtils.query(unwrap(ex)) do x
+        push!(subexpressions, x)
+        !_walkable(x)
+    end
+    return [unsearchable || unwrap(g) in subexpressions ? Symbolics.derivative(ex, g) : Num(0) for g in slots.G]
 end
 _conormal_flux(G, n) = sum(G[d] * n[d] for d in eachindex(n))
 
