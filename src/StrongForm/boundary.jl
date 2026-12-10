@@ -216,8 +216,8 @@ by `simplify`; a numeric agreement is never accepted (open question O3).
 """
 function match_flux(Φ, B, slots)
     g = slots.G
-    aΦ = [Symbolics.derivative(Φ, gi) for gi in g]
-    aB = [Symbolics.derivative(B, gi) for gi in g]
+    aΦ = _gradcoefs(Φ, slots)
+    aB = _gradcoefs(B, slots)
     any(a -> _depends(a, g), vcat(aΦ, aB)) && return nothing
     i = findfirst(!_iszero, aΦ)
     (i === nothing || all(_iszero, aB)) && return nothing
@@ -256,7 +256,12 @@ function _route_vanishing(Bvolume, flux, faceflux, n, slots, label)
     return e
 end
 
-_gradcoefs(ex, slots) = [Symbolics.derivative(ex, gi) for gi in slots.G]
+# There are fields × dimensions gradient slots and `match_flux` runs for every condition and
+# equation, so only the slots that occur in `ex` are differentiated.
+function _gradcoefs(ex, slots)
+    vars = Symbolics.get_variables(ex)
+    return [unwrap(g) in vars ? Symbolics.derivative(ex, g) : Num(0) for g in slots.G]
+end
 _conormal_flux(G, n) = sum(G[d] * n[d] for d in eachindex(n))
 
 """
