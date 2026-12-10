@@ -615,6 +615,9 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
     u_ = u__ = x_ = x__ = nothing
     isinterface = false
     interface_orders = []
+    # Cached because a coupled condition asks for a term's upper matches once per lower match
+    upper_matches = Dict{Any, Any}()
+    matches_hi(term) = get!(() -> matches(term, :hi), upper_matches, term)
     for term in terms, m in matches(term, :lo)
         # Need to check the order, higher order should be discretized as a normal upper index
         # As zeroth order goes on the lower index. Needs a zeroth order interface to make sense,
@@ -627,7 +630,7 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
         end
         # do it again for the upper end to check for periodic, but only check the current depvar and indvar
         push!(interface_orders, order)
-        for term_ in setdiff(terms, [term]), m_ in matches(term_, :hi)
+        for term_ in setdiff(terms, [term]), m_ in matches_hi(term_)
             isinterface = true
             u__, x__, order__ = m_
             @assert ndims(u_, v) == ndims(u__, v) "Invalid Interface Boundary $bc: Dependent variables $(u_) and $(u__) have different numbers of dimensions."
