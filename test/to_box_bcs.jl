@@ -3,8 +3,7 @@ using PDEBase: BoxFace, Piece, location, boxface
 using ModelingToolkit
 using ModelingToolkit: get_bcs, get_eqs, get_domain, get_ivs, get_dvs, get_ps
 using SciMLBase
-using Symbolics
-using Symbolics: unwrap
+using Symbolics: Equation, unwrap
 using SymbolicUtils: iscall, operation, arguments, substitute
 using Test
 import DomainSets
@@ -72,6 +71,7 @@ table_rows = [
     (u(t, Γ_bottom) ~ u(t, Γ_top), u(t, x, 0) ~ u(t, x, 2)),
     (Dx(u(t, Γ_right)) ~ 2, Dx(u(t, 1, y)) ~ 2),
     (Dy(u(t, Γ_top)) ~ 0, Dy(u(t, x, 2)) ~ 0),
+    (Dn_top(u(t, Γ_top)) ~ sin(π * x), Dy(u(t, x, 2)) ~ sin(π * x)),
 ]
 
 box_domains = [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)]
@@ -356,10 +356,14 @@ end
 
 ### Library round trip (FiniteElementMethod design section 10.5) ###
 
-# The independent variable named `t` is time; steady library systems have none.
+# Only the steady Laplace problem has no time coordinate.
 function library_time(sys)
-    i = findfirst(iv -> nameof(unwrap(iv)) === :t, get_ivs(sys))
-    return i === nothing ? nothing : get_ivs(sys)[i]
+    times = filter(iv -> nameof(unwrap(iv)) === :t, get_ivs(sys))
+    if nameof(sys) === :laplace_2d_mixed
+        @test isempty(times)
+        return nothing
+    end
+    return only(times)
 end
 
 # `sys` with its spatial interval pairings combined into one box pairing in two and more
@@ -376,7 +380,7 @@ end
 
 # The trace spelling of an endpoint-form condition: endpoint calls become traces on the
 # face's piece, and a first derivative across the face becomes the normal derivative.
-function to_trace_form(v, pieces, eq)
+function to_trace_form(v, pieces, side)
     rules = Dict{Any, Any}()
     function visit(ex)
         ex = unwrap(ex)
@@ -404,31 +408,23 @@ function to_trace_form(v, pieces, eq)
         end
         return foreach(visit, arguments(ex))
     end
-    visit(eq.lhs)
-    visit(eq.rhs)
-    return substitute_traces(eq, rules)
+    visit(side)
+    return isempty(rules) ? side : substitute_traces(side, rules)
 end
-
-# `substitute` retypes a symbolic `π` from `Real` to `Irrational` even when no rule applies,
-# so each rewritten condition is compared with an original that went through it once.
-function resubstituted(eq)
-    @variables absent
-    rules = Dict(absent => absent)
-    return Symbolics.substitute(eq.lhs, rules) ~ Symbolics.substitute(eq.rhs, rules)
-end
+to_trace_form(v, pieces, eq::Equation) = to_trace_form(v, pieces, eq.lhs) ~ to_trace_form(v, pieces, eq.rhs)
 
 @testset "PDESystemLibrary round trip" begin
     library = PDESystemLibrary.all_systems
     check_library_corpus(library)
+    ntraces = nnormal = 0
     # Mesh systems have no endpoint form: box lowering rejects them and mesh lowering keeps them.
     for sys in filter(ismeshsystem, library)
+        ntraces += count(PDEBase._has_trace, get_bcs(sys))
         msg = errmsg(() -> to_box_bcs(sys))
         @test msg !== nothing && occursin("needs an interval or box domain", msg)
         @test PDEBase.lower_boundaries(sys, MeshLoweringDisc(library_time(sys))) === sys
     end
-    boxes = filter(!ismeshsystem, library)
-    ntraces = nnormal = 0
-    for sys in boxes
+    for sys in filter(!ismeshsystem, library)
         t_ = library_time(sys)
         box = boxed(sys, t_)
         v = VariableMap(box, BoxLoweringDisc(t_))
@@ -448,12 +444,9 @@ end
         trace_sys = PDESystem(
             get_eqs(box), traced, get_domain(box), get_ivs(box), get_dvs(box), get_ps(box); name = nameof(sys)
         )
-        expected = map(get_bcs(sys), traced) do bc, tr
-            PDEBase._has_trace(tr) ? resubstituted(bc) : bc
-        end
-        @test bcs_equal(get_bcs(to_box_bcs(trace_sys)), expected)
+        @test bcs_equal(get_bcs(to_box_bcs(trace_sys)), get_bcs(sys))
     end
-    @test ntraces >= length(boxes)
+    @test ntraces >= length(library)
     # The Neumann conditions of `pdesys` and `sph` go through the normal derivative.
     @test nnormal >= 3
 end

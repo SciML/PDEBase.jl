@@ -137,7 +137,10 @@ function random_state(rng, slots, v)
     vals = Dict{Num, Float64}()
     draw() = 0.5 + rand(rng)
     # A mesh coordinate has no interval; the library's mesh is the unit square.
-    inside(x) = ((lo, hi) = get(v.intervals, x, (0.0, 1.0)); lo + (hi - lo) * (0.1 + 0.8 * rand(rng)))
+    function inside(x)
+        lo, hi = v.domains[x].domain isa PDEBase.MeshDomain ? (0.0, 1.0) : v.intervals[x]
+        return lo + (hi - lo) * (0.1 + 0.8 * rand(rng))
+    end
     for (d, x) in enumerate(indvars(v))
         vals[slots.X[d]] = inside(x)
     end
@@ -246,6 +249,13 @@ function check_accepted(name, sys, v, bmap, a, logs)
     @test !any(G -> depends(G, vcat(slots.H, slots.Ud)), reduce(vcat, a.flux))
     rng = Draws(0)
     bases = [random_state(rng, slots, v) for _ in 1:NSTATES]
+    if name === :heat_2d_meshdomain
+        @test spatial_domain(v) isa PDEBase.MeshDomain
+        @test all(x -> !haskey(v.intervals, x), indvars(v))
+        @test Set(bc.piece.name for bc in a.essential) == Set([:bottom, :top])
+        @test Set(bc.piece.name for bc in a.natural) == Set([:left, :right])
+        @test only(only(values(bmap))[v.time]) isa LowerBoundary
+    end
     if ismeshsystem(sys)
         mesh = spatial_domain(v).mesh
         @test all(vals -> PDEBase.contains_point(mesh, [vals[x] for x in slots.X]), bases)
