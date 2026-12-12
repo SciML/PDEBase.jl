@@ -12,7 +12,7 @@ inspect the symbolic variables without selecting a discretization.
 - `x̄`: Collection of spatial independent variables (excludes time)
 - `ps`: Parameters of the system
 - `time`: The time variable (if the system is time-dependent)
-- `intervals`: Dictionary mapping each independent variable to its domain bounds (min, max)
+- `intervals`: Bounds (min, max) for interval and box axes. Mesh coordinates are in `domains` only.
 - `args`: Dictionary mapping each dependent variable operation to its arguments
 - `depvar_ops`: Operations (function symbols) of the dependent variables
 - `x2i`: Dictionary mapping independent variables to their dimension indices
