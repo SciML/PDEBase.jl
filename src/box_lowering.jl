@@ -241,8 +241,12 @@ function _lower_bc(v, bc::Union{Equation, Pair})
     _has_trace(bc) || return bc
     classify_condition(v, bc)
     lhs, rhs = _get_lhs_rhs(bc)
-    rules = _box_rules!(_box_rules!(Dict{Any, Any}(), v, lhs), v, rhs)
-    lowered = map(side -> assert_no_traces(substitute_traces(side, rules)), (lhs, rhs))
+    # Substitution can retype constants such as π even if no rule matches. Leave a
+    # trace-free side intact when the other side needs lowering.
+    lowered = map((lhs, rhs)) do side
+        rules = _box_rules!(Dict{Any, Any}(), v, side)
+        assert_no_traces(isempty(rules) ? side : substitute_traces(side, rules))
+    end
     if _has_facet_normal(lhs) || _has_facet_normal(rhs)
         face_rules = Dict{Any, Any}()
         for piece in unique(_pieces!(_pieces!(Any[], lhs), rhs))
