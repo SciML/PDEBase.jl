@@ -20,6 +20,7 @@ using ..PDEBase: VariableMap, LowerBoundary, UpperBoundary, InterfaceBoundary, P
     substitute_traces, assert_no_traces
 
 include("types.jl")
+include("show.jl")
 include("whitelist.jl")
 include("split_time.jl")
 include("split_divergence.jl")
