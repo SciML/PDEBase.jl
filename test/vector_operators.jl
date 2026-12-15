@@ -63,6 +63,31 @@ else
         @test same(eq.rhs, k * (Dx(Dx(U)) + Dy(Dy(U))))
     end
 
+    @testset "Laplacian written as ∇ ⋅ ∇, and nested" begin
+        laplacian(f) = Dx(Dx(f)) + Dy(Dy(f))
+        eq = expanded(Dt(U) ~ dot(∇, ∇)(U))
+        @test same(eq.rhs, laplacian(U))
+        L = Symbolics.Laplacian([x, y])
+        eq = expanded(Dt(U) ~ L(L(U)))
+        @test same(eq.rhs, laplacian(laplacian(U)))
+    end
+
+    # Symbolics 7.51 introduced the componentwise Laplacian of a vector field.
+    if !isabstracttype(Symbolics.Laplacian)
+        @testset "Laplacian of a vector field" begin
+            V = A(t, x, y)
+            laplacian(i) = Dx(Dx(V[i])) + Dy(Dy(V[i]))
+            @named sys = PDESystem(
+                [Equation(Dt(V), Symbolics.Laplacian([x, y])(V))], boxbcs, box, [t, x, y], [V], [k]
+            )
+            eqs = get_eqs(expand_vector_operators(sys))
+            @test length(eqs) == 2
+            @test all(i -> same(eqs[i].rhs, laplacian(i)), 1:2)
+            eq = expanded(Dt(U) ~ sum(Symbolics.Laplacian([x, y])(V)); dvs = [U, V])
+            @test same(eq.rhs, laplacian(1) + laplacian(2))
+        end
+    end
+
     @testset "divergence form is kept" begin
         eq = expanded(Dt(U) ~ Symbolics.Divergence([x, y])(k * ∇(U)))
         @test same(eq.rhs, Dx(k * Dx(U)) + Dy(k * Dy(U)))
