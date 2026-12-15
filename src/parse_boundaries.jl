@@ -490,8 +490,18 @@ end
 
 function generate_boundary_matching_rules(v, orders)
     # TODO: Check for bc equations of multiple variables
-    lowerboundary(x) = v.intervals[x][1]
-    upperboundary(x) = v.intervals[x][2]
+    function interval(x)
+        haskey(v.intervals, x) && return v.intervals[x]
+        throw(
+            ArgumentError(
+                "$(x) has no interval domain, so conditions cannot be matched at its endpoints; " *
+                    "for a MeshDomain, call parse_bcs(bcs, v, orders, disc) with an " *
+                    "AbstractMeshDiscretization"
+            )
+        )
+    end
+    lowerboundary(x) = interval(x)[1]
+    upperboundary(x) = interval(x)[2]
 
     # Rules to match boundary conditions on the lower boundaries
     lower = Dict(
