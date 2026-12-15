@@ -263,15 +263,16 @@ _walkable(x) = SymbolicUtils.symtype(x) <: Number &&
     (!iscall(x) || operation(x) isa Union{Function, SymbolicUtils.BasicSymbolic})
 
 # There are fields × dimensions gradient slots and `match_flux` runs for every condition and
-# equation, so a slot is differentiated only if it is a subexpression of `ex`, or if `ex` has
-# a part that cannot be searched.
+# equation, so an atomic slot is differentiated only if it is a subexpression of `ex`, or if `ex`
+# has a part that cannot be searched. A slot that is a call is always differentiated: `query`
+# does not see it inside a canonical sum or product (`x^2` in `y * x^2` is stored as `x => 2`).
 function _gradcoefs(ex, slots)
     subexpressions = Set{Any}()
     unsearchable = SymbolicUtils.query(unwrap(ex)) do x
         push!(subexpressions, x)
         !_walkable(x)
     end
-    return [unsearchable || unwrap(g) in subexpressions ? Symbolics.derivative(ex, g) : Num(0) for g in slots.G]
+    return [unsearchable || iscall(unwrap(g)) || unwrap(g) in subexpressions ? Symbolics.derivative(ex, g) : Num(0) for g in slots.G]
 end
 _conormal_flux(G, n) = sum(G[d] * n[d] for d in eachindex(n))
 
