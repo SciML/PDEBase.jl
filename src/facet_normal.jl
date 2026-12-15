@@ -124,6 +124,7 @@ function _numeric_value(ex, rules)
     return try
         operation(ex)(values...)
     catch e
+        e isa MethodError && return nothing
         e isa Union{DomainError, DivideError, ArgumentError} || rethrow()
         NaN
     end

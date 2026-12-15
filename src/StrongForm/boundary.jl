@@ -215,7 +215,7 @@ function _slot_unrestricted(eq::Equation, face, ctx::SlotContext, slots)
             _check_sides_finite((eq.lhs, eq.rhs), face_rules, "$eq on $(_where(loc))")
         else
             rules = Dict{Any, Any}(unwrap(t) => unwrap(slots.N[_normal_component(t)]) for t in _normal_terms!(_normal_terms!(Any[], eq.lhs), eq.rhs))
-            any(side -> _divides_by_normal(substitute(unwrap(side), rules), slots.N, vcat(_real_slots(slots), _trace_calls(ctx, side))), (eq.lhs, eq.rhs)) &&
+            any(side -> _divides_by_normal(substitute(unwrap(side), rules), slots.N, vcat(_real_slots(slots), unwrap.(ctx.sivs), [unwrap(ctx.t)], _trace_calls(ctx, side))), (eq.lhs, eq.rhs)) &&
                 error("the condition $eq on $(_where(loc)) divides by an expression of the facet normal that can vanish on a facet")
         end
         restricted = restrict_to_face(Num(B), face, ctx, slots)
@@ -284,7 +284,7 @@ function _defined_on_sample_normals(exprs, N)
     function finite(ex, rules)
         ex = unwrap(ex)
         value = _numeric_value(ex, rules)
-        value isa Number && return isfinite(value)
+        value isa Number && !isfinite(value) && return false
         return !iscall(ex) || all(a -> finite(a, rules), arguments(ex))
     end
     return all(n -> all(ex -> finite(ex, Dict{Any, Any}(unwrap(N[d]) => n[d] for d in eachindex(N))), exprs), _sample_normals(length(N)))
@@ -367,13 +367,14 @@ function _normal_lower_bound(λ, N, R = ())
         elseif op === abs
             return realpoly(args[1]) ? 0 : nothing
         elseif op === exp
-            # exp of a real is positive, by a margin no bound here needs; exp(log(a)) is a for a positive a
+            # exp of a real is positive but has no positive lower bound over the sphere, so its bound is 0
+            # (`_nonvanishing_in_normal` knows it is nonzero); exp(log(a)) is a for a positive a
             inner = unwrap(args[1])
             if iscall(inner) && operation(inner) === log
                 b = bound(arguments(inner)[1])
                 b !== nothing && b > 0 && return b
             end
-            return realpoly(inner) ? Rational{BigInt}(1, big(10)^100) : nothing
+            return realpoly(inner) ? 0 : nothing
         end
         return nothing
     end
@@ -391,6 +392,7 @@ function _nonvanishing_in_normal(λ, N, R = ())
     (_positive_in_normal(λ, N, R) || _positive_in_normal(-λ, N, R)) && return true
     iscall(λ) || return false
     op, args = operation(λ), arguments(λ)
+    op === exp && !isnothing(_normal_lower_bound(λ, N, R)) && return true
     (op === (*) || op === (/)) && return all(a -> _nonvanishing_in_normal(a, N, R), args)
     op === (^) && unwrap_const(unwrap(args[2])) isa Integer && return _nonvanishing_in_normal(args[1], N, R)
     return false

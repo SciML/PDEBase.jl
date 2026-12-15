@@ -191,7 +191,6 @@ end
     # the proof recognises these forms itself, whatever the simplifier does to them
     nslots = s1u.N
     @test PDEBase.StrongForm._positive_in_normal(1 + abs(nslots[1])^2, nslots)
-    @test PDEBase.StrongForm._positive_in_normal(exp(nslots[1] + s1u.U[1]), nslots, [s1u.U[1]])
     @test PDEBase.StrongForm._positive_in_normal(exp(log(2 + nslots[1]^2)), nslots)
     @test !PDEBase.StrongForm._positive_in_normal(exp(log(nslots[1])), nslots)
     @test !PDEBase.StrongForm._positive_in_normal(abs(nslots[1]), nslots)
@@ -200,6 +199,12 @@ end
         @test symeq(last(route_natural(scale * (Φu - 3), [[s1u.G[1], s1u.G[2]]], s1u.N, s1u)), 3)
     end
     @test match_flux(Φu, (1 + exp(log(s1u.N[1])) - s1u.N[1]) * (Φu - 3), s1u) === nothing
+    # exp of a real is positive but has no positive lower bound over the sphere: this scale is zero at N = (-1, 0)
+    vanishing = exp(300 * s1u.N[1]) - exp(-300)
+    @test match_flux(Φu, vanishing * (Φu - 3), s1u) === nothing
+    @test PDEBase.StrongForm._nonvanishing_in_normal(exp(nslots[1] + s1u.U[1]), nslots, [s1u.U[1]])
+    # a factor that is zero at a sampled normal does not hide a non-finite factor
+    @test_throws ErrorException route_natural(Φu - s1u.N[2] * log(1 + s1u.N[1]), [[s1u.G[1], s1u.G[2]]], s1u.N, s1u)
     # no sampling cost without a normal: a 30-dimensional condition with numeric data
     @test match_flux(StateSlots(1, 30, 0).G[1], StateSlots(1, 30, 0).G[1] - 1, StateSlots(1, 30, 0)) !== nothing
     # singular gradient-free data is rejected too: log(1 + N₁) is -Inf at (-1, 0)
@@ -232,12 +237,17 @@ end
     @test only(anh.natural).eq == 1 && symeq(only(anh.natural).Φ, 0)
 end
 
+function opaque end
+Symbolics.@register_symbolic opaque(x)
+
 @testset "negative cases" begin
     # a denominator that is at least 1 for every real trace and unit normal is fine; one that can vanish is not
     sysd, vd, _ = meshanalysis([absorbing(1), ics...])
     ctxd, sd = SlotContext(sysd, vd), StateSlots(3, 3, 1)
     ndu = NormalDerivative(Γ)(E1(t, Γ))
     @test slot_condition(ndu / (1 + n[1]^2 + E1(t, Γ)^2) ~ 0, Γ, ctxd, sd) isa Num
+    @test slot_condition(NormalDerivative(Γ)(E1(t, Γ)) ~ 1 / (1 + x^2 + n[1]^2), Γ, ctxd, sd) isa Num
+    @test slot_condition(NormalDerivative(Γ)(E1(t, Γ)) ~ 1 / (1 + t^2 + n[1]^2), Γ, ctxd, sd) isa Num
     for bad in (1 - n[1]^2 - E1(t, Γ)^2, n[1])
         @test occursin("divides by an expression of the facet normal", errmsg(() -> slot_condition(ndu / bad ~ 0, Γ, ctxd, sd)))
     end
@@ -487,6 +497,10 @@ end
     endpoint_zero = nl[1] * Dx(u(t, Γl)) ~ 1 / (x + nl[2])
     @test_throws ArgumentError to_box_bcs(PDESystem([heat], [u(0, x, y) ~ 0, endpoint_zero, u(t, x, 0.0) ~ 0, u(t, x, 2.0) ~ 0, u(t, 1.0, y) ~ 0], domains, [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys); time = t)
     @test occursin("undefined on this face", errmsg(() -> slot_condition(endpoint_zero, Γl, SlotContext(sysnd, vnd), StateSlots(2, 2, 0))))
+    # a registered function with no numeric method is an unknown value, not an error
+    opaque_bc = nl[1] * Dx(u(t, Γl)) ~ opaque(x)
+    lowered = to_box_bcs(PDESystem([heat], [u(0, x, y) ~ 0, opaque_bc, u(t, x, 0.0) ~ 0, u(t, x, 2.0) ~ 0, u(t, 1.0, y) ~ 0], domains, [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys); time = t)
+    @test any(bc -> occursin("opaque", string(bc)), lowered.bcs)
     s0 = StateSlots(2, 2, 0)
     @test occursin("divides by a component of the facet normal", errmsg(() -> route_natural(s0.G[1] * s0.N[1] + s0.G[2] * s0.N[2] - 1 / s0.N[2], [[s0.G[1], s0.G[2]]], [-1, 0], s0)))
     cancelling = nl[1] * Dx(u(t, Γl)) + 1 / (x + nl[2]) ~ 1 / (x + nl[2])
