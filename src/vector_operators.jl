@@ -34,8 +34,18 @@ integer-typed expression, as in `p[1]`, `p[i]` or `p[i + 1]` with an `Int` symbo
 function expand_vector_operators end
 
 @static if isdefined(Symbolics, :Grad)
-    const _VectorOperator = Union{Symbolics.Grad, Symbolics.Divergence, Symbolics.Curl}
+    # `Laplacian` is an operator of its own from Symbolics 7.51. Before that it is an abstract
+    # type whose constructor composes a `Divergence` with a `Grad`.
+    @static if isabstracttype(Symbolics.Laplacian)
+        const _VectorOperator = Union{Symbolics.Grad, Symbolics.Divergence, Symbolics.Curl}
+    else
+        const _VectorOperator = Union{Symbolics.Grad, Symbolics.Divergence, Symbolics.Curl, Symbolics.Laplacian}
+        _eager(op::Symbolics.Laplacian) =
+            Symbolics.Laplacian{true}(_eager(op.grad), _eager(op.div); check = false)
+        _operator_vars(op::Symbolics.Laplacian) = Iterators.flatten((op.grad.vars, op.div.vars))
+    end
 
+    _operator_vars(op) = op.vars
     _eager(op::Symbolics.Grad) = Symbolics.Grad{true}(op.vars; check = false)
     _eager(op::Symbolics.Divergence) = Symbolics.Divergence{true}(op.vars; check = false)
     _eager(op::Symbolics.Curl{E, N}) where {E, N} = Symbolics.Curl{true, N}(op.vars; check = false)
@@ -53,7 +63,7 @@ function expand_vector_operators end
     _has_vector_operator(eqs::Union{AbstractVector, Tuple}) = any(_has_vector_operator, eqs)
 
     function _check_operator_vars(op, ivs)
-        for var in op.vars
+        for var in _operator_vars(op)
             any(iv -> isequal(var, iv), ivs) && continue
             throw(
                 ArgumentError(
