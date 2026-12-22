@@ -22,6 +22,8 @@ inspect the symbolic variables without selecting a discretization.
   declares it. A tuple pairing `(x, y) ∈ Ω` is entered once for each of its variables.
 - `spatial_axes`: The spatial independent variables in the order the domain list declares
   them, which is the axis order of the spatial box (see [`spatial_domain`](@ref)).
+- `declared_calls`: Dictionary mapping each dependent variable operation to its call with the
+  arguments in `args`, which [`depvar`](@ref) returns. `update_varmap!` keeps the two together.
 
 # Constructors
 - `VariableMap(pdesys)`: Build a map without a discretization.
@@ -50,6 +52,16 @@ struct VariableMap
     replaced_vars::Any
     domains::Any
     spatial_axes::Any
+    declared_calls::Any
+end
+
+function VariableMap(
+        ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars, domains, spatial_axes
+    )
+    return VariableMap(
+        ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars, domains, spatial_axes,
+        Dict{Any, Any}(op => op(xs...) for (op, xs) in args)
+    )
 end
 
 function VariableMap(ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars)
@@ -254,6 +266,7 @@ end
 function update_varmap!(v, newdv)
     push!(v.ū, newdv)
     merge!(v.args, Dict(operation(newdv) => arguments(newdv)))
+    v.declared_calls[operation(newdv)] = operation(newdv)(arguments(newdv)...)
     return push!(v.depvar_ops, operation(safe_unwrap(newdv)))
 end
 
@@ -283,7 +296,7 @@ all_ivs(u, v::VariableMap) = v.args[operation(u)]
 
 Reconstruct dependent variable `u` with the argument ordering stored in `v`.
 """
-depvar(u, v::VariableMap) = operation(u)(v.args[operation(u)]...)
+depvar(u, v::VariableMap) = v.declared_calls[operation(u)]
 
 """
     depvars(v::VariableMap)
