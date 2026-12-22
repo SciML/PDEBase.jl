@@ -84,6 +84,8 @@ function _slot_expression(ctx::SlotContext, ex, loc, slots, label)
     return unwrap(assert_no_traces(substitute_traces(ex, rules)))
 end
 
+_has_coordinate(ctx::SlotContext, f, x) = any(a -> isequal(a, x), ctx.args[ctx.ops[f]])
+
 function _slot_operator(ctx::SlotContext, op::Differential, ex, loc, slots, label, licensed)
     inner = unwrap(only(arguments(ex)))
     _check_normal_not_differentiated(ex)
@@ -107,8 +109,8 @@ function _slot_operator(ctx::SlotContext, op::Differential, ex, loc, slots, labe
             error("time derivative of a trace is not supported in a boundary condition: $(wrap(ex))")
         error("derivative in $(op.x), which is not an independent variable of the system, in a boundary condition: $(wrap(ex))")
     end
-    # a derivative in a coordinate the field does not have is zero, not a gradient
-    any(a -> isequal(a, op.x), ctx.args[ctx.ops[f]]) || return unwrap(Num(0))
+    # beside a facet normal, a derivative in a coordinate the field does not have is zero, not a gradient
+    licensed && !_has_coordinate(ctx, f, op.x) && return unwrap(Num(0))
     loc isa Piece && !licensed && error(
         "$(wrap(ex)) is a Cartesian derivative of a trace on $(loc.piece), which equals the normal derivative only on a planar piece perpendicular to $(op.x); write the normal derivative NormalDerivative($(loc.piece))(…), or include PDEBase.normal($(loc.piece)) in the condition to build the contraction yourself"
     )
@@ -134,8 +136,8 @@ function _slot_operator(ctx::SlotContext, op::NormalDerivative, ex, loc, slots, 
     _check_on_location(ctx, inner, f, loc, label)
     dim = length(ctx.sivs)
     n = _normal(loc, ctx, slots)
-    # only the coordinates the field has: a derivative in another is zero, as for a Cartesian derivative
-    return unwrap(sum(n[d] * slots.G[(f - 1) * dim + d] for d in 1:dim if any(a -> isequal(a, ctx.sivs[d]), ctx.args[ctx.ops[f]]); init = 0))
+    # beside a facet normal, only the coordinates the field has, as for a Cartesian derivative
+    return unwrap(sum(n[d] * slots.G[(f - 1) * dim + d] for d in 1:dim if !licensed || _has_coordinate(ctx, f, ctx.sivs[d]); init = 0))
 end
 
 # A component of the facet normal is `N[d]` on a piece and the numeric `±e` on a box face.
@@ -164,11 +166,12 @@ _has_trace(ctx::SlotContext, ex) =
 
 The residual `eq.lhs - eq.rhs` of a boundary condition on `face`, a `PDEBase.BoxFace` or a
 `BoundaryPiece`, in slot form: each trace `u_f` becomes `U[f]`, `Dx_d(u_f)` becomes
-`G[(f-1)*dim+d]` and `NormalDerivative(Γ)(u_f)` becomes `Σ_d N[d] G[(f-1)*dim+d]` over the spatial coordinates `d` that `u_f` is declared with (a derivative in an omitted coordinate is zero, as for a Cartesian derivative). On a box face
+`G[(f-1)*dim+d]` and `NormalDerivative(Γ)(u_f)` becomes `Σ_d N[d] G[(f-1)*dim+d]`. On a box face
 the normal is the face's `±e_iv` and the face coordinate becomes its endpoint value; on a piece
 the normal stays the symbolic slots `N`. A component of `PDEBase.normal(Γ)` becomes `N[d]` (or the
 numeric normal on a box face), and a Cartesian derivative of a trace on a piece is an error unless
-the condition also holds the normal of that piece. A condition with the symbolic normal but no
+the condition also holds the normal of that piece. In a condition with a facet normal, a derivative of
+`u_f` in a coordinate it is not declared with is zero. A condition with the symbolic normal but no
 derivative of a trace is an error.
 Traces are replaced with `PDEBase.substitute_traces`. Errors if a trace or any other unslotted
 symbol remains. Only trace-free subexpressions are derivative-expanded (spec §3.3 trap).

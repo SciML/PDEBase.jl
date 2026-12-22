@@ -458,11 +458,15 @@ end
     vw = VariableMap(sysw, NormalBoxDisc(t))
     sw = StateSlots(2, 2, 0)
     @test occursin("no derivative of a trace", errmsg(() -> slot_condition(nl[1] * Dx(w(t)) + u(t, Γl) ~ 0, Γl, SlotContext(sysw, vw), sw)))
-    # the normal derivative of w(t, y) has no x part
+    # the normal derivative of w5(t, y) has no x part, which only a condition with the normal takes into account
     @variables w5(..)
     sysnd = PDESystem([heat, Dt(w5(t, y)) ~ 0], [u(0, x, y) ~ 0, u(t, x, 0.0) ~ 0], domains, [t, x, y], [u(t, x, y), w5(t, y)], [k => 1.0]; name = :sys)
     vnd = VariableMap(sysnd, NormalBoxDisc(t))
-    @test symeq(slot_condition(NormalDerivative(Γl)(w5(t, Γl)) ~ 0, Γl, SlotContext(sysnd, vnd), StateSlots(2, 2, 0)), 0)
+    ctxnd, snd = SlotContext(sysnd, vnd), StateSlots(2, 2, 0)
+    for dw in (NormalDerivative(Γl)(w5(t, Γl)), -Dx(w5(t, y)))
+        @test symeq(slot_condition(nl[1] * Dx(u(t, Γl)) + dw ~ 0, Γl, ctxnd, snd), -snd.G[1])
+        @test symeq(slot_condition(NormalDerivative(Γl)(u(t, Γl)) + dw ~ 0, Γl, ctxnd, snd), -snd.G[1] - snd.G[3])
+    end
     # operators that cancel between the sides without a normal are unchanged
     @test symeq(slot_condition(Dt(u(t, Γl)) + Dx(u(t, Γl)) ~ Dt(u(t, Γl)), Γl, SlotContext(sysnd, vnd), StateSlots(2, 2, 0)), StateSlots(2, 2, 0).G[1])
     @test occursin("derivative of an expression containing the facet normal", errmsg(() -> slot_condition(Dx(nl[1]) + nl[1] * Dx(u(t, Γl)) ~ Dx(nl[1]), Γl, SlotContext(sysnd, vnd), StateSlots(2, 2, 0))))
