@@ -84,9 +84,19 @@ end
 insert(args...) = insert!(args[1], args[2:end]...)
 
 @inline function sym_dot(a, b)
+    length(b) > 8 && return _long_sym_dot(a, b)
     return mapreduce((+), zip(a, b)) do (a_, b_)
         a_ * b_
     end
+end
+
+# Adding symbolic terms one at a time rebuilds the sum at every step, which is quadratic in the
+# number of terms, as for a row of a dense spectral differentiation matrix.
+function _long_sym_dot(a, b)
+    terms = [a_ * b_ for (a_, b_) in zip(a, b)]
+    all(x -> x isa SymbolicUtils.BasicSymbolic, terms) || return foldl(+, terms)
+    # what `+(terms...)` calls, without compiling a method for each length of `terms`
+    return SymbolicUtils.add_worker(SymbolicUtils.vartype(first(terms)), terms)
 end
 
 show_verbosemode(x) = false
