@@ -69,7 +69,7 @@ end
 
 @testset "normal(Γ) as a symbolic object" begin
     @test n isa Vector{Num} && length(n) == 3
-    @test repr(n[1]) == "n_wall(1)"
+    @test repr(n[1]) == "n_wall(1)" && SymbolicUtils.symtype(unwrap(n[1])) === Real
     @test operation(unwrap(n[2])) isa FacetNormal
     @test operation(unwrap(n[2])).piece == Γ
     @test isequal(n, normal(boundarypiece(Ω, :wall)))

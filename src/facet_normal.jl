@@ -33,13 +33,7 @@ function (n::FacetNormal)(d::Integer)
                 "valid components are 1:$(dim)"
         )
     )
-    T = SymbolicUtils.SymReal
-    return Num(
-        SymbolicUtils.BSImpl.Term{T}(
-            n, SymbolicUtils.ArgsT{T}((SymbolicUtils.Const{T}(Int(d)),));
-            type = Real, shape = SymbolicUtils.ShapeVecT()
-        )
-    )
+    return Num(SymbolicUtils.term(n, Int(d); type = Real))
 end
 SymbolicUtils.isbinop(::FacetNormal) = false
 
