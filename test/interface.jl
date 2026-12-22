@@ -58,6 +58,36 @@ end
     @test metadata.metadata[] === :symbolic_system
 end
 
+@testset "depvar returns the declared call" begin
+    @parameters t x y
+    @variables u(..) w(..)
+    Dt = Differential(t)
+    pdesys = PDESystem(
+        [Dt(u(t, x, y)) ~ u(t, x, y)],
+        [u(0, x, y) ~ 0],
+        [t ∈ (0, 1), x ∈ (0, 1), y ∈ (0, 1)],
+        [t, x, y],
+        [u(t, x, y)];
+        name = :pdebase_depvar_test
+    )
+    v = VariableMap(pdesys)
+    fields = (
+        v.ū, v.x̄, v.ps, v.time, v.intervals, v.args, v.depvar_ops, v.x2i, v.i2x,
+        v.replaced_vars,
+    )
+    # The positional constructors, with and without the domain pairings
+    maps = (v, VariableMap(fields...), VariableMap(fields..., v.domains, v.spatial_axes))
+    depvar(call, m) = PDEBase.depvar(Symbolics.unwrap(call), m)
+    for m in maps
+        @test isequal(depvar(u(t, x, y), m), operation(v.ū[1])(m.args[operation(v.ū[1])]...))
+        @test isequal(depvar(u(t, 0, y), m), u(t, x, y))
+    end
+
+    PDEBase.update_varmap!(v, Symbolics.unwrap(w(t, y, x)))
+    @test isequal(depvar(w(t, 0, x), v), w(t, y, x))
+    @test isequal(depvar(u(0, x, y), v), u(t, x, y))
+end
+
 struct MockDiscretization <: PDEBase.AbstractEquationSystemDiscretization
     time::Any
 end
