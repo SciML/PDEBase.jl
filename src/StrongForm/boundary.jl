@@ -208,6 +208,7 @@ function _slot_unrestricted(eq::Equation, face, ctx::SlotContext, slots)
     isempty(leftover) ||
         error("unresolved symbols $(Num.(leftover)) in boundary condition $eq on $(_where(loc)); declare them as parameters or register the derivative")
     if _has_facet_normal(eq.lhs) || _has_facet_normal(eq.rhs)
+        _check_literal_data((eq.lhs, eq.rhs), "$eq on $(_where(loc))")
         if loc isa BoxFace
             lo, hi = ctx.intervals[loc.iv]
             values = face_normal(loc, ctx.sivs)

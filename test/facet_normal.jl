@@ -230,6 +230,7 @@ Symbolics.@register_symbolic opaque(x)
         "divides by an expression of the facet normal",
         errmsg(() -> slot_condition(ndu ~ 1 / (1 + n[1] - N₁), Γ, SlotContext(sysN, vd), StateSlots(3, 3, 2)))
     )
+    @test occursin("is not finite", string(errmsg(() -> slot_condition(n[1] * Dx(E1(t, Γ)) ~ Inf, Γ, ctxd, sd))))
     # a pole in the normal on a mesh piece cannot cancel between the sides
     pm = (1 / n[1])^2
     sysm, vm, bmapm = meshanalysis([NormalDerivative(Γ)(E1(t, Γ)) + pm ~ pm, ics...])
@@ -500,6 +501,14 @@ end
     end
     # w5(t, y) has no x derivative
     @test occursin("undefined on this face", errmsg(() -> slot_condition(nl[1] * Dx(u(t, Γl)) ~ 1 / (Dx(w5(t, y)) + nl[2]), Γl, SlotContext(sysnd, vnd), StateSlots(2, 2, 0))))
+    # equal mixed partials in a denominator; the analysis rejects nested derivatives by themselves
+    mixed = Dx(Dy(u(t, Γl))) - Dy(Dx(u(t, Γl))) + nl[2]
+    @test occursin("undefined on this face", errmsg(() -> to_box_bcs(on_left(nl[1] * Dx(u(t, Γl)) ~ 1 / mixed); time = t)))
+    # literal data that is not finite, as a side or a term of one
+    for value in (Inf, -Inf, NaN), bc in (nl[1] * Dx(u(t, Γl)) ~ value, nl[1] * Dx(u(t, Γl)) + value ~ y)
+        @test occursin("is not finite", string(errmsg(() -> to_box_bcs(on_left(bc); time = t))))
+        @test occursin("is not finite", string(errmsg(() -> slot_condition(bc, Γl, SlotContext(sysnd, vnd), StateSlots(2, 2, 0)))))
+    end
     # a denominator that is zero on the face, whatever the value of y
     for den in (
             Dx(x^2), Dx(x^2 * y), y * nl[1] + y, (1 + x + nl[2]) * y - y,

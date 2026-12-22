@@ -89,10 +89,26 @@ function _normal_terms!(terms, ex)
 end
 
 # `ex` with its derivatives evaluated, before the face values make an operand a constant. Every dependent variable of
-# `v` gets its declared variables first, so that the derivative of a trace stays and one trace has one spelling.
+# `v` gets its declared variables first, so that the derivative of a trace stays and one trace has one spelling, and
+# mixed partials get one order.
 function _evaluate_derivatives(v, ex)
     rules = filter!(rule -> !_is_facet_normal(first(rule)), _box_rules!(Dict{Any, Any}(), v, ex; declared = true))
-    return safe_unwrap(Symbolics.expand_derivatives(Num(substitute_traces(ex, rules))))
+    evaluated = Symbolics.expand_derivatives(Num(substitute_traces(ex, rules)))
+    partials = Dict{Any, Any}(node => _canonical_derivative(v, node) for node in _spatial_derivatives!(Any[], evaluated, v))
+    return safe_unwrap(substitute_traces(evaluated, partials))
+end
+
+# Throw an `ArgumentError` if a side of the condition `label`, or a term of one, is the literal `Inf` or `NaN`. A
+# literal inside a function, as in `clamp(y, 0, Inf)`, is no data.
+function _check_literal_data(sides, label)
+    for side in map(safe_unwrap, sides)
+        terms = iscall(side) && operation(side) === (+) ? arguments(side) : (side,)
+        for value in map(unwrap_const, terms)
+            value isa Number && !isfinite(value) &&
+                throw(ArgumentError("the condition $label has the data $value, which is not finite"))
+        end
+    end
+    return nothing
 end
 
 # The number `ex` takes when the symbols in `rules` get their values, or `nothing` if it also holds other

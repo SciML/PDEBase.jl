@@ -247,6 +247,7 @@ function _lower_bc(v, bc::Union{Equation, Pair})
         assert_no_traces(isempty(rules) ? side : substitute_traces(side, rules))
     end
     if _has_facet_normal(lhs) || _has_facet_normal(rhs)
+        _check_literal_data((lhs, rhs), bc)
         face_rules = Dict{Any, Any}()
         for piece in unique(_pieces!(_pieces!(Any[], lhs), rhs))
             face = boxface(v, piece)
