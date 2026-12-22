@@ -1,7 +1,7 @@
 using PDEBase
 using SciMLBase
 using ModelingToolkit
-using SymbolicUtils: operation
+using SymbolicUtils: SymbolicUtils, operation
 using Test
 
 struct PlainDiscretization <: SciMLBase.AbstractDiscretization end
@@ -58,6 +58,8 @@ end
     @test metadata.metadata[] === :symbolic_system
 end
 
+struct CallNote end
+
 @testset "depvar returns the declared call" begin
     @parameters t x y
     @variables u(..) w(..)
@@ -86,6 +88,11 @@ end
     PDEBase.update_varmap!(v, Symbolics.unwrap(w(t, y, x)))
     @test isequal(depvar(w(t, 0, x), v), w(t, y, x))
     @test isequal(depvar(u(0, x, y), v), u(t, x, y))
+
+    # Metadata on one call, not on its operation, is not part of the declared call
+    own = SymbolicUtils.setmetadata(Symbolics.unwrap(w(t, y, x)), CallNote, "own")
+    PDEBase.update_varmap!(v, own)
+    @test !SymbolicUtils.hasmetadata(depvar(w(t, y, x), v), CallNote)
 end
 
 struct MockDiscretization <: PDEBase.AbstractEquationSystemDiscretization

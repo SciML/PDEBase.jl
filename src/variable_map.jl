@@ -64,6 +64,14 @@ function VariableMap(
     )
 end
 
+# The call of `u`'s operation on its arguments, which `depvar` returns. A call carries the metadata
+# of its operation, so when `u` does too it is that call and needs no rebuilding.
+function _declared_call(u)
+    op = operation(u)
+    metadata(u) === metadata(op) && return u
+    return op(arguments(u)...)
+end
+
 function VariableMap(ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars)
     return VariableMap(
         ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars,
@@ -191,12 +199,13 @@ function VariableMap(pdesys, disc; replaced_vars = Dict())
     end
     nspace = length(x̄)
     args = [operation(u) => arguments(u) for u in ū]
+    declared_calls = Dict{Any, Any}(operation(u) => _declared_call(u) for u in ū)
     x̄2dim = [x̄[i] => i for i in 1:nspace]
     dim2x̄ = [i => x̄[i] for i in 1:nspace]
     return VariableMap(
         ū, x̄, ps, time, Dict(intervals), Dict(args),
         depvar_ops, Dict(x̄2dim), Dict(dim2x̄), replaced_vars, domains,
-        spatial_axes
+        spatial_axes, declared_calls
     )
 end
 
@@ -266,7 +275,7 @@ end
 function update_varmap!(v, newdv)
     push!(v.ū, newdv)
     merge!(v.args, Dict(operation(newdv) => arguments(newdv)))
-    v.declared_calls[operation(newdv)] = operation(newdv)(arguments(newdv)...)
+    v.declared_calls[operation(newdv)] = _declared_call(newdv)
     return push!(v.depvar_ops, operation(safe_unwrap(newdv)))
 end
 
