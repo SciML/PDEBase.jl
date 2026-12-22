@@ -88,18 +88,11 @@ function _normal_terms!(terms, ex)
     return terms
 end
 
-# `ex` with every derivative of prescribed data evaluated: once the face values are put in, its operand would be a
-# constant. A derivative of a dependent variable of `v` stays.
-_expand_data_derivatives(v, ex) = substitute_traces(ex, _data_derivatives!(Dict{Any, Any}(), v, ex))
-function _data_derivatives!(rules, v, ex)
-    ex = safe_unwrap(ex)
-    iscall(ex) || return rules
-    if operation(ex) isa Differential
-        _holds_field(v, ex) || (rules[ex] = safe_unwrap(Symbolics.expand_derivatives(ex)))
-        return rules
-    end
-    foreach(a -> _data_derivatives!(rules, v, a), arguments(ex))
-    return rules
+# `ex` with its derivatives evaluated, before the face values make an operand a constant. Every dependent variable of
+# `v` gets its declared variables first, so that the derivative of a trace stays and one trace has one spelling.
+function _evaluate_derivatives(v, ex)
+    rules = filter!(rule -> !_is_facet_normal(first(rule)), _box_rules!(Dict{Any, Any}(), v, ex; declared = true))
+    return safe_unwrap(Symbolics.expand_derivatives(Num(substitute_traces(ex, rules))))
 end
 
 # The number `ex` takes when the symbols in `rules` get their values, or `nothing` if it also holds other
@@ -126,18 +119,16 @@ end
 Throw an `ArgumentError` if a written side of the condition `label` divides by zero, or is not finite, once
 `rules` (the numeric facet normal and the face coordinate) give values to its symbols. Each side is checked on
 its own and as written, so a pole cannot cancel against the other side or against itself (`x / (x + n[2])`).
-Derivatives of prescribed data are evaluated first; `v` tells them from derivatives of its dependent variables.
+Derivatives are evaluated first, with the variables of `v`.
 """
 function _check_sides_finite(v, sides, rules, label)
     undefined(why) = throw(ArgumentError("the condition $label is undefined on this face: $why"))
     function vanishes(den)
-        den = _expand_data_derivatives(v, den)
+        den = _evaluate_derivatives(v, den)
         value = _numeric_value(den, rules)
         value isa Number && return iszero(value)
-        # zero for every value of the other symbols, as `y * n[1] + y` on a lower face, once every trace has its
-        # endpoint form
-        lowered = substitute_traces(den, _box_rules!(Dict{Any, Any}(), v, den))
-        return isequal(Symbolics.simplify(Symbolics.expand(Symbolics.substitute(Num(lowered), rules))), 0)
+        # zero for every value of the other symbols, as `y * n[1] + y` on a lower face
+        return isequal(Symbolics.simplify(Symbolics.expand(Symbolics.substitute(Num(den), rules))), 0)
     end
     function walk(ex)
         ex = safe_unwrap(ex)
@@ -146,11 +137,14 @@ function _check_sides_finite(v, sides, rules, label)
         den = op === (/) ? args[2] :
             op === (^) && (e = unwrap_const(safe_unwrap(args[2]))) isa Real && e < 0 ? args[1] : nothing
         den !== nothing && vanishes(den) && undefined("it divides by $(Symbolics.wrap(den)), which is zero there")
-        expanded = _expand_data_derivatives(v, ex)
-        value = _numeric_value(expanded, rules)
+        evaluated = _evaluate_derivatives(v, ex)
+        value = _numeric_value(evaluated, rules)
         value isa Number && !isfinite(value) && undefined("$(Symbolics.wrap(ex)) is $value there")
         # the poles of a derivative of data are those of its value
-        op isa Differential && !isequal(expanded, ex) && return walk(expanded)
+        op isa Differential && !(iscall(evaluated) && operation(evaluated) isa Differential) && return walk(evaluated)
+        if op === ifelse && (selected = _numeric_value(args[1], rules)) isa Bool
+            return foreach(walk, (args[1], selected ? args[2] : args[3]))
+        end
         return foreach(walk, args)
     end
     foreach(walk, map(unwrap, sides))

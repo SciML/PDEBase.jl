@@ -482,7 +482,11 @@ end
     @test any(bc -> occursin("opaque", string(bc)), lowered.bcs)
     # derivatives of prescribed data are evaluated before the face values are put in, clamp data may hold an infinite bound
     on_left(bc) = PDESystem([heat], [u(0, x, y) ~ 0, bc, u(t, x, 0.0) ~ 0, u(t, x, 2.0) ~ 0, u(t, 1.0, y) ~ 0], domains, [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys)
-    for (rhs, flux) in (1 / Dx(1 + x) => -k, 1 / Dx((1 + x) * y) => -k / y, clamp(y, 0, Inf) => -k * clamp(y, 0, Inf))
+    for (rhs, flux) in (
+            1 / Dx(1 + x) => -k, 1 / Dx((1 + x) * y) => -k / y, clamp(y, 0, Inf) => -k * clamp(y, 0, Inf),
+            # only the selected branch counts
+            ifelse(x == 0, 1.0, 1 / x) => -k,
+        )
         sysr = on_left(nl[1] * Dx(u(t, Γl)) ~ rhs)
         @test to_box_bcs(sysr; time = t) isa PDESystem
         vr = VariableMap(sysr, NormalBoxDisc(t))
@@ -490,6 +494,8 @@ end
         slotted = substitute(flux, Dict(k => anr.slots.P[1], y => anr.slots.X[2]))
         @test only(anr.natural).eq == 1 && symeq(only(anr.natural).Φ, slotted)
     end
+    # w5(t, y) has no x derivative
+    @test occursin("undefined on this face", errmsg(() -> slot_condition(nl[1] * Dx(u(t, Γl)) ~ 1 / (Dx(w5(t, y)) + nl[2]), Γl, SlotContext(sysnd, vnd), StateSlots(2, 2, 0))))
     # a denominator that is zero on the face, whatever the value of y
     for den in (
             Dx(x^2), Dx(x^2 * y), y * nl[1] + y, (1 + x + nl[2]) * y - y,
