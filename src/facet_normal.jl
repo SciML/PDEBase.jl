@@ -78,22 +78,6 @@ _normal_without_derivative_error(label) = error(
     "the condition $label contains the facet normal but no derivative of a trace; the normal can appear only in a natural or Robin-type condition"
 )
 
-"""
-Throw an `ArgumentError` if `ex`, a condition `label` after the numeric facet normal replaced the symbolic one,
-holds a constant that is not finite: it divided by a component of the normal that is zero on this face.
-"""
-function _check_finite_constants(ex, label)
-    ex = safe_unwrap(ex)
-    c = unwrap_const(ex)
-    c isa Number && !isfinite(c) && throw(
-        ArgumentError(
-            "the condition $label divides by a component of the facet normal that is zero on this face, giving $c"
-        )
-    )
-    iscall(ex) && foreach(a -> _check_finite_constants(a, label), arguments(ex))
-    return nothing
-end
-
 "The facet-normal terms in `ex`."
 function _normal_terms!(terms, ex)
     ex = safe_unwrap(ex)
@@ -104,6 +88,20 @@ function _normal_terms!(terms, ex)
     return terms
 end
 
+# `ex` with every derivative of prescribed data evaluated: once the face values are put in, its operand would be a
+# constant. A derivative of a dependent variable of `v` stays.
+_expand_data_derivatives(v, ex) = substitute_traces(ex, _data_derivatives!(Dict{Any, Any}(), v, ex))
+function _data_derivatives!(rules, v, ex)
+    ex = safe_unwrap(ex)
+    iscall(ex) || return rules
+    if operation(ex) isa Differential
+        _holds_field(v, ex) || (rules[ex] = safe_unwrap(Symbolics.expand_derivatives(ex)))
+        return rules
+    end
+    foreach(a -> _data_derivatives!(rules, v, a), arguments(ex))
+    return rules
+end
+
 # The number `ex` takes when the symbols in `rules` get their values, or `nothing` if it also holds other
 # symbols. Evaluated bottom-up on the written tree, so no simplification can cancel a pole first.
 function _numeric_value(ex, rules)
@@ -111,7 +109,7 @@ function _numeric_value(ex, rules)
     haskey(rules, ex) && return rules[ex]
     c = unwrap_const(ex)
     c isa Number && return c
-    iscall(ex) || return nothing
+    iscall(ex) && !(operation(ex) isa Differential) || return nothing
     values = map(a -> _numeric_value(a, rules), arguments(ex))
     operation(ex) === (*) && any(v -> v isa Number && iszero(v), values) && return 0
     any(isnothing, values) && return nothing
@@ -128,21 +126,29 @@ end
 Throw an `ArgumentError` if a written side of the condition `label` divides by zero, or is not finite, once
 `rules` (the numeric facet normal and the face coordinate) give values to its symbols. Each side is checked on
 its own and as written, so a pole cannot cancel against the other side or against itself (`x / (x + n[2])`).
+Derivatives of prescribed data are evaluated first; `v` tells them from derivatives of its dependent variables.
 """
-function _check_sides_finite(sides, rules, label)
+function _check_sides_finite(v, sides, rules, label)
     undefined(why) = throw(ArgumentError("the condition $label is undefined on this face: $why"))
+    function vanishes(den)
+        den = _expand_data_derivatives(v, den)
+        value = _numeric_value(den, rules)
+        value isa Number && return iszero(value)
+        # zero for every value of the other symbols, as `y * n[1] + y` on a lower face
+        return isequal(Symbolics.simplify(Symbolics.expand(Symbolics.substitute(Num(den), rules))), 0)
+    end
     function walk(ex)
         ex = safe_unwrap(ex)
         iscall(ex) || return nothing
         op, args = operation(ex), arguments(ex)
         den = op === (/) ? args[2] :
             op === (^) && (e = unwrap_const(safe_unwrap(args[2]))) isa Real && e < 0 ? args[1] : nothing
-        if den !== nothing
-            value = _numeric_value(den, rules)
-            value isa Number && iszero(value) && undefined("it divides by $(Symbolics.wrap(den)), which is zero there")
-        end
-        value = _numeric_value(ex, rules)
+        den !== nothing && vanishes(den) && undefined("it divides by $(Symbolics.wrap(den)), which is zero there")
+        expanded = _expand_data_derivatives(v, ex)
+        value = _numeric_value(expanded, rules)
         value isa Number && !isfinite(value) && undefined("$(Symbolics.wrap(ex)) is $value there")
+        # the poles of a derivative of data are those of its value
+        op isa Differential && !isequal(expanded, ex) && return walk(expanded)
         return foreach(walk, args)
     end
     foreach(walk, map(unwrap, sides))

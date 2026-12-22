@@ -1,7 +1,7 @@
 using PDEBase, ModelingToolkit, Symbolics, SciMLBase, SymbolicUtils, Test
 using DomainSets: Interval, Rectangle, (..)
-using PDEBase: BoxFace, FacetNormal, PieceBoundary, boxface, normal
-using PDEBase.StrongForm: analyse, StateSlots, SlotContext, slot_condition, check_whitelist, NaturalBC, match_flux, route_natural
+using PDEBase: StrongForm, BoxFace, FacetNormal, PieceBoundary, boxface, normal
+using PDEBase.StrongForm: analyse, StateSlots, SlotContext, slot_condition, check_whitelist, NaturalBC
 
 cross(a, b) = [a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1]]
 
@@ -153,88 +153,60 @@ end
     @test cross([1.0, 0, 0], curlE([0 0 0; 1 0 0; 0 0 0])) == [0.0, -1.0, 0.0]
 end
 
-@testset "a scale that holds a normal component is not cancelled" begin
+@testset "an explicit normal may scale the normal derivative only if the scale cannot vanish" begin
     s = StateSlots(1, 2, 0)
-    N, G = s.N, s.G
+    N, G, U = s.N, s.G, s.U
     Φ = G[1] * N[1] + G[2] * N[2]
-    @test match_flux(Φ, Φ, s) !== nothing
-    @test match_flux(Φ, N[1] * Φ, s) === nothing
-    # a scale that is provably positive for every real normal is cancelled
-    @test symeq(match_flux(Φ, (1 + N[1]^2) * (Φ - 3), s), 3)
-    @test symeq(last(route_natural((1 + N[1]^2) * (Φ - 3), [[G[1], G[2]]], N, s)), 3)
-    @test symeq(match_flux(Φ, -(1 + N[1]^2) * (Φ - 3), s), 3)
-    @test symeq(match_flux(Φ, (1 + (N[1] + N[2])^2) * (Φ - 3), s), 3)
-    @test symeq(last(route_natural((1 + (N[1] + N[2])^2) * (Φ - 3), [[G[1], G[2]]], N, s)), 3)
-    s1 = StateSlots(1, 1, 0)
-    @test symeq(match_flux(s1.G[1] * s1.N[1], s1.N[1]^2 * (s1.G[1] * s1.N[1] - 3), s1), 3)
-    @test symeq(match_flux(Φ, (N[1]^2 + 2 * N[2]^2) * (Φ - 3), s), 3)
-    @test symeq(match_flux(Φ, (N[1]^2 + 2 * N[2]^2 - 1 // 2) * (Φ - 3), s), 3)
-    @test match_flux(Φ, (N[1]^2 + 2 * N[2]^2 - 1) * (Φ - 3), s) === nothing
-    @test symeq(match_flux(Φ, (3 // 2 - N[1]^2) * (Φ - 3), s), 3)
-    @test symeq(last(route_natural((3 // 2 - N[1]^2) * (Φ - 3), [[G[1], G[2]]], N, s)), 3)
-    @test match_flux(Φ, (1 - N[1]^2) * (Φ - 3), s) === nothing
-    # exact bounds: no integer overflow, and no scale divided by something that can vanish
-    Φ2 = N[2] * G[1]
-    @test match_flux(Φ2, (-(2^62) - (2^62 + 1) * N[1]^2 + 2^62 * N[2]^2) * Φ2, s) === nothing
-    @test match_flux(Φ, ((N[1]^4 - 1) / (N[1]^2 - 1)) * Φ, s) === nothing
-    @test symeq(match_flux(Φ, Φ - 1 / (2 + N[1]^2), s), 1 / (2 + N[1]^2))
-    @test symeq(match_flux(Φ, (Φ - 3) / (2 + N[1]^2), s), 3)
-    # a denominator that is at least 1 for every real state and normal
-    s1u = StateSlots(1, 2, 0)
-    Φu = s1u.G[1] * s1u.N[1] + s1u.G[2] * s1u.N[2]
-    dpos = 1 + s1u.N[1]^2 + s1u.U[1]^2
-    @test symeq(match_flux(Φu, Φu - 1 / dpos, s1u), 1 / dpos)
-    @test symeq(last(route_natural(Φu - 1 / dpos, [[s1u.G[1], s1u.G[2]]], s1u.N, s1u)), 1 / dpos)
-    @test match_flux(Φu, Φu - 1 / (1 - s1u.N[1]^2 - s1u.U[1]^2), s1u) === nothing
-    @test match_flux(Φu, (1 + exp(log(s1u.N[1]))^2) * Φu, s1u) === nothing
-    # domains hold on the unit sphere for abs and exp(log(positive)); exp(log(N₁)) fails at (-1, 0) even where it simplifies away
-    # the proof recognises these forms itself, whatever the simplifier does to them
-    nslots = s1u.N
-    @test PDEBase.StrongForm._positive_in_normal(1 + abs(nslots[1])^2, nslots)
-    @test PDEBase.StrongForm._positive_in_normal(exp(log(2 + nslots[1]^2)), nslots)
-    @test !PDEBase.StrongForm._positive_in_normal(exp(log(nslots[1])), nslots)
-    @test !PDEBase.StrongForm._positive_in_normal(abs(nslots[1]), nslots)
-    for scale in ((1 + abs(s1u.N[1])^2), exp(log(2 + s1u.N[1]^2)))
-        @test symeq(match_flux(Φu, scale * (Φu - 3), s1u), 3)
-        @test symeq(last(route_natural(scale * (Φu - 3), [[s1u.G[1], s1u.G[2]]], s1u.N, s1u)), 3)
+    scale_error(λ, Φ = Φ, s = s) = errmsg(() -> StrongForm._check_normal_scale(Φ, λ * (Φ - 3), s, "bc"))
+    for λ in (
+            1, 1 + N[1]^2, -(1 + N[1]^2), 1 + (N[1] + N[2])^2, N[1]^2 + 2 * N[2]^2, N[1]^2 + 2 * N[2]^2 - 1 // 2,
+            3 // 2 - N[1]^2, 1 / (2 + N[1]^2), N[1]^2 + N[2]^2, 1 + abs(N[1])^2, exp(log(2 + N[1]^2)),
+        )
+        @test scale_error(λ) === nothing
     end
-    @test match_flux(Φu, (1 + exp(log(s1u.N[1])) - s1u.N[1]) * (Φu - 3), s1u) === nothing
-    # exp of a real is positive but has no positive lower bound over the sphere: this scale is zero at N = (-1, 0)
-    vanishing = exp(300 * s1u.N[1]) - exp(-300)
-    @test match_flux(Φu, vanishing * (Φu - 3), s1u) === nothing
-    @test PDEBase.StrongForm._nonvanishing_in_normal(exp(nslots[1] + s1u.U[1]), nslots, [s1u.U[1]])
-    # a factor that is zero at a sampled normal does not hide a non-finite factor
-    @test_throws ErrorException route_natural(Φu - s1u.N[2] * log(1 + s1u.N[1]), [[s1u.G[1], s1u.G[2]]], s1u.N, s1u)
-    # no sampling cost without a normal: a 30-dimensional condition with numeric data
-    @test match_flux(StateSlots(1, 30, 0).G[1], StateSlots(1, 30, 0).G[1] - 1, StateSlots(1, 30, 0)) !== nothing
-    # singular gradient-free data is rejected too: log(1 + N₁) is -Inf at (-1, 0)
-    @test match_flux(Φu, Φu - log(1 + s1u.N[1]), s1u) === nothing
-    @test symeq(last(route_natural((Φ - 3) / (2 + N[1]^2), [[G[1], G[2]]], N, s)), 3)
-    @test symeq(last(route_natural((N[1]^2 + 2 * N[2]^2) * (Φ - 3), [[G[1], G[2]]], N, s)), 3)
+    for λ in (
+            N[1], N[1]^2 + 2 * N[2]^2 - 1, 1 - N[1]^2, N[1]^2 + N[1]^2, (N[1] + N[2])^2, N[1]^2, 1 + N[1],
+            # exact bounds: no integer overflow
+            -(2^62) - (2^62 + 1) * N[1]^2 + 2^62 * N[2]^2,
+            # exp is positive but has no positive lower bound: this scale is zero at N = (-1, 0)
+            exp(300 * N[1]) - exp(-300),
+        )
+        @test occursin("can vanish on a facet", scale_error(λ))
+    end
     # the unit normal has length one
-    @test symeq(match_flux(Φ, (N[1]^2 + N[2]^2) * (Φ - 3), s), 3)
-    @test match_flux(Φ, (N[1]^2 + N[1]^2) * (Φ - 3), s) === nothing
-    @test match_flux(Φ, (N[1] + N[2])^2 * (Φ - 3), s) === nothing
-    @test match_flux(Φ, (N[1]^2) * (Φ - 3), s) === nothing
-    @test match_flux(Φ, (1 - N[1]^2) * (Φ - 3), s) === nothing
-    @test match_flux(Φ, (1 + N[1]) * (Φ - 3), s) === nothing
+    s1 = StateSlots(1, 1, 0)
+    @test scale_error(s1.N[1]^2, s1.G[1] * s1.N[1], s1) === nothing
+    # the proof recognises abs, exp and exp(log(positive)) itself, whatever the simplifier does to them
+    @test StrongForm._positive_in_normal(1 + abs(N[1])^2, N)
+    @test StrongForm._positive_in_normal(exp(log(2 + N[1]^2)), N)
+    @test !StrongForm._positive_in_normal(exp(log(N[1])), N)
+    @test !StrongForm._positive_in_normal(abs(N[1]), N)
+    @test StrongForm._nonvanishing_in_normal(exp(N[1] + U[1]), N, [U[1]])
     # scalar heat on a mesh: n₁ ∂ₙu ~ 0 vanishes on a facet with n = (0, 1), so it is not the natural condition
     heat3 = Dt(u(t, x, y, z)) ~ sum(Dxyz[c](Dxyz[c](u(t, x, y, z))) for c in 1:3)
     ic = u(0, x, y, z) ~ 0
-    for bc in (n[1] * NormalDerivative(Γ)(u(t, Γ)) ~ 0, NormalDerivative(Γ)(u(t, Γ)) * n[1] ~ 0)
+    dnu = NormalDerivative(Γ)(u(t, Γ))
+    for (bc, why) in (
+            (n[1] * dnu ~ 0, "not a conormal condition"), (dnu * n[1] ~ 0, "not a conormal condition"),
+            (n[1] * sum(n[c] * Dxyz[c](u(t, Γ)) for c in 1:3) ~ 0, "not a conormal condition"),
+            # simplification must not hide the pole
+            (((n[1]^4 - 1) / (n[1]^2 - 1)) * dnu ~ 0, "divides by an expression of the facet normal"),
+        )
         sysh = PDESystem([heat3], [bc, ic], meshdomains, [t, x, y, z], [u(t, x, y, z)], [γ]; name = :sys)
         disc = NormalMeshDisc(t, Ref{Any}(nothing))
         @test_throws StopAtMap SciMLBase.symbolic_discretize(sysh, disc)
         bmaph, vh = disc.captured[]
-        @test occursin("not a conormal condition", errmsg(() -> analyse(sysh, vh, bmaph)))
+        @test occursin(why, errmsg(() -> analyse(sysh, vh, bmaph)))
     end
-    # without the normal factor the same condition is the natural condition with zero data
-    sysh = PDESystem([heat3], [NormalDerivative(Γ)(u(t, Γ)) ~ 0, ic], meshdomains, [t, x, y, z], [u(t, x, y, z)], [γ]; name = :sys)
-    disc = NormalMeshDisc(t, Ref{Any}(nothing))
-    @test_throws StopAtMap SciMLBase.symbolic_discretize(sysh, disc)
-    bmaph, vh = disc.captured[]
-    anh = analyse(sysh, vh, bmaph)
-    @test only(anh.natural).eq == 1 && symeq(only(anh.natural).Φ, 0)
+    # without the normal factor, or with one that cannot vanish, it is the natural condition with zero data
+    for bc in (dnu ~ 0, (1 + n[1]^2) * dnu ~ 0)
+        sysh = PDESystem([heat3], [bc, ic], meshdomains, [t, x, y, z], [u(t, x, y, z)], [γ]; name = :sys)
+        disc = NormalMeshDisc(t, Ref{Any}(nothing))
+        @test_throws StopAtMap SciMLBase.symbolic_discretize(sysh, disc)
+        bmaph, vh = disc.captured[]
+        anh = analyse(sysh, vh, bmaph)
+        @test only(anh.natural).eq == 1 && symeq(only(anh.natural).Φ, 0)
+    end
 end
 
 function opaque end
@@ -501,8 +473,22 @@ end
     opaque_bc = nl[1] * Dx(u(t, Γl)) ~ opaque(x)
     lowered = to_box_bcs(PDESystem([heat], [u(0, x, y) ~ 0, opaque_bc, u(t, x, 0.0) ~ 0, u(t, x, 2.0) ~ 0, u(t, 1.0, y) ~ 0], domains, [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys); time = t)
     @test any(bc -> occursin("opaque", string(bc)), lowered.bcs)
-    s0 = StateSlots(2, 2, 0)
-    @test occursin("divides by a component of the facet normal", errmsg(() -> route_natural(s0.G[1] * s0.N[1] + s0.G[2] * s0.N[2] - 1 / s0.N[2], [[s0.G[1], s0.G[2]]], [-1, 0], s0)))
+    # derivatives of prescribed data are evaluated before the face values are put in, clamp data may hold an infinite bound
+    on_left(bc) = PDESystem([heat], [u(0, x, y) ~ 0, bc, u(t, x, 0.0) ~ 0, u(t, x, 2.0) ~ 0, u(t, 1.0, y) ~ 0], domains, [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys)
+    for (rhs, flux) in (1 / Dx(1 + x) => -k, 1 / Dx((1 + x) * y) => -k / y, clamp(y, 0, Inf) => -k * clamp(y, 0, Inf))
+        sysr = on_left(nl[1] * Dx(u(t, Γl)) ~ rhs)
+        @test to_box_bcs(sysr; time = t) isa PDESystem
+        vr = VariableMap(sysr, NormalBoxDisc(t))
+        anr = analyse(sysr, vr, boundarymap(sysr.bcs, vr, NormalBoxDisc(t)))
+        slotted = substitute(flux, Dict(k => anr.slots.P[1], y => anr.slots.X[2]))
+        @test only(anr.natural).eq == 1 && symeq(only(anr.natural).Φ, slotted)
+    end
+    # a denominator that is zero on the face, whatever the value of y
+    for den in (Dx(x^2), Dx(x^2 * y), y * nl[1] + y, (1 + x + nl[2]) * y - y)
+        bc = nl[1] * Dx(u(t, Γl)) + 1 / den ~ 1 / den
+        @test occursin("undefined on this face", errmsg(() -> to_box_bcs(on_left(bc); time = t)))
+        @test occursin("undefined on this face", errmsg(() -> slot_condition(bc, Γl, SlotContext(sysnd, vnd), StateSlots(2, 2, 0))))
+    end
     cancelling = nl[1] * Dx(u(t, Γl)) + 1 / (x + nl[2]) ~ 1 / (x + nl[2])
     @test_throws ArgumentError to_box_bcs(PDESystem([heat], [u(0, x, y) ~ 0, cancelling, u(t, x, 0.0) ~ 0, u(t, x, 2.0) ~ 0, u(t, 1.0, y) ~ 0], domains, [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys); time = t)
     # poles that cancel in the difference, or against themselves, are still poles on the face

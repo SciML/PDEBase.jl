@@ -212,14 +212,13 @@ function _slot_unrestricted(eq::Equation, face, ctx::SlotContext, slots)
             for term in _normal_terms!(_normal_terms!(Any[], eq.lhs), eq.rhs)
                 face_rules[unwrap(term)] = values[_normal_component(term)]
             end
-            _check_sides_finite((eq.lhs, eq.rhs), face_rules, "$eq on $(_where(loc))")
+            _check_sides_finite(ctx.v, (eq.lhs, eq.rhs), face_rules, "$eq on $(_where(loc))")
         else
             rules = Dict{Any, Any}(unwrap(t) => unwrap(slots.N[_normal_component(t)]) for t in _normal_terms!(_normal_terms!(Any[], eq.lhs), eq.rhs))
             any(side -> _divides_by_normal(substitute(unwrap(side), rules), slots.N, vcat(_real_slots(slots), unwrap.(ctx.sivs), [unwrap(ctx.t)], _trace_calls(ctx, side))), (eq.lhs, eq.rhs)) &&
                 error("the condition $eq on $(_where(loc)) divides by an expression of the facet normal that can vanish on a facet")
         end
         restricted = restrict_to_face(Num(B), face, ctx, slots)
-        foreach(r -> _check_finite_constants(r, "$eq on $(_where(loc))"), (B, restricted))
         residual = Symbolics.simplify(Symbolics.expand(restricted))
         _check_normal_has_derivative(true, _depends(residual, slots.G), _iszero(residual) && _depends(Symbolics.simplify(Symbolics.expand(Num(B))), slots.G), "$eq on $(_where(loc))")
     end
@@ -265,29 +264,6 @@ function _numerically_proportional(aB, aΦ; rtol = 1.0e-8, nsamples = 8, maxatte
         accepted == nsamples && return true
     end
     return accepted > 0
-end
-
-# Representative unit normals: the axes and their negatives, the normalised sign vectors, and two generic directions.
-function _sample_normals(dim)
-    axes = [[i == j ? s : 0 for j in 1:dim] for i in 1:dim for s in (1, -1)]
-    # the sign vectors grow as 2^dim, so only in the dimensions that occur in practice
-    signs = dim <= 6 ? [collect(Float64, c) ./ sqrt(dim) for c in Iterators.product(ntuple(_ -> (1, -1), dim)...)] : Vector{Float64}[]
-    generic = [normalize_direction([1.0, 2.0, 3.0, 4.0][mod1(i, 4)] for i in 1:dim), normalize_direction([-3.0, 1.0, -2.0, 5.0][mod1(i, 4)] for i in 1:dim)]
-    return vcat(axes, vec(signs), generic)
-end
-normalize_direction(v) = (w = collect(Float64, v); w ./ sqrt(sum(abs2, w)))
-
-# Are the expressions defined (no domain error, no non-finite constant) at every representative unit normal? A
-# sampling heuristic for the domain of the original, unsimplified coefficients, which simplification can widen
-# (`exp(log(N₁))` is `N₁`, but is undefined at N₁ = -1); the exact proof of nonvanishing stays the primary check.
-function _defined_on_sample_normals(exprs, N)
-    function finite(ex, rules)
-        ex = unwrap(ex)
-        value = _numeric_value(ex, rules)
-        value isa Number && !isfinite(value) && return false
-        return !iscall(ex) || all(a -> finite(a, rules), arguments(ex))
-    end
-    return all(n -> all(ex -> finite(ex, Dict{Any, Any}(unwrap(N[d]) => n[d] for d in eachindex(N))), exprs), _sample_normals(length(N)))
 end
 
 # The state, gradient and coordinate slots are real, so their even powers are nonnegative.
@@ -398,19 +374,24 @@ function _nonvanishing_in_normal(λ, N, R = ())
     return false
 end
 
+# A condition written with the facet normal may multiply its normal derivative by an expression of the
+# normal, which can vanish on a whole facet: there `n[1] * NormalDerivative(Γ)(u) ~ 0` is not the conormal
+# condition it matched symbolically. The scale of `B` over the matched flux `Φ` must be provably nonzero.
+function _check_normal_scale(Φ, B, slots, label)
+    aΦ, aB = _gradcoefs(Φ, slots), _gradcoefs(B, slots)
+    i = findfirst(!_iszero, aΦ)
+    λ = Symbolics.simplify(Symbolics.simplify_fractions(aB[i] / aΦ[i]))
+    _depends(λ, slots.N) && !_nonvanishing_in_normal(λ, slots.N, _real_slots(slots)) &&
+        error("boundary condition $label is not a conormal condition: it multiplies the conormal flux by $λ, which can vanish on a facet")
+    return nothing
+end
+
 """
     match_flux(Φ, B, slots) -> Union{Num, Nothing}
 
 Match the boundary residual `B` against the conormal flux `Φ = G·N` (spec §5.3). Both must be
 affine in the gradient slots, `Φ = a_Φ·g + Φ₀` and `B = a_B·g + B₀`; if `a_B = λ a_Φ` for a scalar
-`λ` the matched flux `Φ₀ - B₀/λ` is returned, otherwise `nothing`. The original coefficients must also be defined at a sample of unit normals (the axes, the normalised sign vectors and two generic directions): a sampling heuristic that rejects a scale such as `exp(log(N₁))`, whose simplification would widen its domain. A `λ` that contains a normal slot
-`N` is cancelled only if it is provably nonvanishing on the unit sphere, with either sign: a positive
-constant plus squares of real polynomials in the normal components (`1 + N₁²`, `1 + (N₁ + N₂)²`), or a
-sum holding a positively weighted square of every component (`N₁² + N₂²`, `N₁² + 2N₂²`), the whole
-`λ` or its negative; a provably nonzero reciprocal such as `1/(2 + N₁²)`, or a product or quotient of provably
-nonzero factors, is cancelled too, and even powers of state, gradient and coordinate slots count as
-nonnegative. Any other `λ` is not cancelled, so `n[1] * NormalDerivative(Γ)(u) ~ 0` is not a match.
-Proportionality must be proven
+`λ` the matched flux `Φ₀ - B₀/λ` is returned, otherwise `nothing`. Proportionality must be proven
 by `simplify`; a numeric agreement is never accepted (open question O3).
 """
 function match_flux(Φ, B, slots)
@@ -420,22 +401,13 @@ function match_flux(Φ, B, slots)
     any(a -> _depends(a, g), vcat(aΦ, aB)) && return nothing
     i = findfirst(!_iszero, aΦ)
     (i === nothing || all(_iszero, aB)) && return nothing
-    # a division by something that can vanish on a facet is undefined there; simplification must not hide it
-    _divides_by_normal(B, slots.N, _real_slots(slots)) && return nothing
-    any(a -> _depends(a, slots.N), aB) && !_defined_on_sample_normals(vcat(aB, aΦ), slots.N) && return nothing
     λ = Symbolics.simplify(Symbolics.simplify_fractions(aB[i] / aΦ[i]))
-    # A scale containing a normal component can vanish on a whole facet, where the condition is
-    # then not the conormal condition it matched symbolically; it is cancelled only if it is
-    # provably nonzero for every real normal (definite in sign).
-    (_iszero(λ) || _depends(λ, slots.N) && !_nonvanishing_in_normal(λ, slots.N, _real_slots(slots))) && return nothing
+    _iszero(λ) && return nothing
     # Expanded and fraction-simplified so polynomial identities such as (1 + U)^2 = 1 + 2U + U^2
     # are proven; no coefficient-by-coefficient products, which can underflow to zero.
     all(j -> _iszero(Symbolics.simplify_fractions(Symbolics.expand(aB[j] - λ * aΦ[j]))), eachindex(g)) ||
         return nothing
     nograd = Dict(gi => 0 for gi in g)
-    # the gradient-free data and the returned flux must be defined at the sample normals as well
-    data = [substitute(Φ, nograd), substitute(B, nograd)]
-    any(a -> _depends(a, slots.N), data) && !_defined_on_sample_normals(data, slots.N) && return nothing
     return Symbolics.simplify(substitute(Φ, nograd) - substitute(B, nograd) / λ)
 end
 
@@ -477,7 +449,6 @@ equation or more than one matches.
 function route_natural(B, flux, n, slots; label = B)
     nsub = Dict(slots.N[d] => n[d] for d in eachindex(n))
     Bn = substitute(B, nsub)
-    _check_finite_constants(Bn, label)
     matches = Tuple{Int, Num}[]
     for (e, G) in enumerate(flux)
         Φbc = match_flux(substitute(_conormal_flux(G, n), nsub), Bn, slots)
@@ -675,6 +646,8 @@ function boundary_conditions(
             error("the condition $label reduces to a nonzero constant on the face and cannot be imposed")
         elseif _depends(B, slots.G)
             e, Φ = _route_on_face(B, flux, faceflux, _where(loc), n, slots, label)
+            loc isa Piece && (_has_facet_normal(eq.lhs) || _has_facet_normal(eq.rhs)) &&
+                _check_normal_scale(_conormal_flux(faceflux[e], n), B, slots, label)
             NaturalBC{K}(key, e, Φ)
         else
             f, g = essential_condition(B, slots; field, label)

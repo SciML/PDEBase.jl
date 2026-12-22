@@ -50,7 +50,19 @@ condition that also contains `normal(Γ)` of that piece, where it becomes the gr
 the normal it is an error that suggests `NormalDerivative`. A facet normal is also an error in
 a volume equation, under a derivative, on another piece than the condition's, and in a
 condition with no derivative of a trace (such a condition would be essential, and an essential
-condition cannot depend on the normal). The exception is a condition whose written derivative loses its gradient only because a coefficient vanishes on a degenerate box face, such as `x * n[1] * Dx(u) ~ 0` at `x = 0` for `uₜ = ∂ₓ(x∂ₓu) + ∂ᵧ²u`: it is the zero natural condition and is routed with flux `0`, while the same condition with unit diffusion is an error because the face flux stays nonzero. A derivative that vanished already with the numeric normal, such as `n[2] * Dx(u) ~ 0` on a left face, is no condition and is an error. The conormal matching needs no change: in a condition
+condition cannot depend on the normal). The exception is a condition whose written derivative loses its gradient only because a coefficient vanishes on a degenerate box face, such as `x * n[1] * Dx(u) ~ 0` at `x = 0` for `uₜ = ∂ₓ(x∂ₓu) + ∂ᵧ²u`: it is the zero natural condition and is routed with flux `0`, while the same condition with unit diffusion is an error because the face flux stays nonzero. A derivative that vanished already with the numeric normal, such as `n[2] * Dx(u) ~ 0` on a left face, is no condition and is an error.
+
+Two more checks apply only to a condition written with `normal(Γ)`. On a piece that is not a box face,
+an expression of the normal that multiplies the matched derivative must be provably nonzero for every
+unit normal: `(1 + n[1]^2) * NormalDerivative(Γ)(u(t, Γ)) ~ 0` is accepted, while
+`n[1] * NormalDerivative(Γ)(u(t, Γ)) ~ 0` is an error, because it imposes nothing on a facet with
+`n[1] == 0`. A side that divides by zero is an error too: on a box face with the numeric normal and
+the face coordinate put in, on any other piece when the denominator holds the normal and is not
+provably nonzero. The proof is conservative and can refuse a valid expression, such as
+`1 + n[1] + n[1]^2`. `match_flux` and `route_natural` make neither check: they match symbolically and
+do not judge where a scale vanishes or where the data is defined.
+
+The conormal matching itself needs no change: in a condition
 such as the absorbing-boundary term `-n × curl E + γ n × (n × E) ~ g`, the derivative terms
 are matched against the conormal flux of one equation, and the normal-dependent impedance term
 lands in the facet flux `Φ`, a product of `N` and `U`. Matching the curl-type derivative terms
