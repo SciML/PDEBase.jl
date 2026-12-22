@@ -691,20 +691,28 @@ function _face_matcher(v::VariableMap, orders)
     # Constructed as the rule dictionaries are, so that it iterates in their order.
     keyorder = Dict([operation(u) => Dict([x => nothing for x in all_ivs(u, v)]) for u in v.ū])
     candidates = [(op, x) for (op, xs) in keyorder for x in keys(xs)]
+    # A call lies on one face, so it matches one candidate only: look that one up instead of
+    # testing every candidate, of which there are variables × coordinates.
+    rank = Dict{Any, Int}((op, x) => i for (i, (op, x)) in enumerate(candidates))
     return function (term, side)
-        calls = _calls_with_parents!(Tuple{Any, Any}[], term, (), v)
+        chains = Dict{Int, Vector{Any}}()
+        for (c, call) in _calls_with_parents!(Tuple{Any, Any}[], term, (), v)
+            face = _face_location(v, call)
+            face isa BoxFace && face.side === side || continue
+            i = get(rank, (operation(call), face.iv), 0)
+            i == 0 || push!(get!(() -> [], chains, i), c)
+        end
         found = []
-        for (op, x) in candidates
+        for i in sort!(collect(keys(chains)))
+            op, x = candidates[i]
             face = BoxFace(x, side)
-            chains = [c for (c, call) in calls if isequal(operation(call), op) && isequal(_face_location(v, call), face)]
-            isempty(chains) && continue
             u = _face_call(v, op, x, v.intervals[x][side === :lo ? 1 : 2])
             for d in reverse(orders[x])
-                any(c -> _face_order(v, c, x, face) == d, chains) && push!(found, (u, x, d))
+                any(c -> _face_order(v, c, x, face) == d, chains[i]) && push!(found, (u, x, d))
             end
             if v.time !== nothing && x !== v.time
                 for d in reverse(orders[v.time])
-                    any(c -> !isempty(c) && isequal(first(c), Differential(v.time)), chains) && push!(found, (u, x, d))
+                    any(c -> !isempty(c) && isequal(first(c), Differential(v.time)), chains[i]) && push!(found, (u, x, d))
                 end
             end
             push!(found, (u, x, 0))
