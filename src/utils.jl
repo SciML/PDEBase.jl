@@ -84,7 +84,9 @@ end
 insert(args...) = insert!(args[1], args[2:end]...)
 
 @inline function sym_dot(a, b)
-    length(b) > 8 && return _long_sym_dot(a, b)
+    # only vectors of unwrapped symbolics: numbers and `Num` keep the pairwise sum
+    a isa AbstractVector && b isa AbstractVector{<:SymbolicUtils.BasicSymbolic} &&
+        min(length(a), length(b)) > 8 && return _long_sym_dot(a, b)
     return mapreduce((+), zip(a, b)) do (a_, b_)
         a_ * b_
     end
