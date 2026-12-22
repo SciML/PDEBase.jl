@@ -134,8 +134,10 @@ function _check_sides_finite(v, sides, rules, label)
         den = _expand_data_derivatives(v, den)
         value = _numeric_value(den, rules)
         value isa Number && return iszero(value)
-        # zero for every value of the other symbols, as `y * n[1] + y` on a lower face
-        return isequal(Symbolics.simplify(Symbolics.expand(Symbolics.substitute(Num(den), rules))), 0)
+        # zero for every value of the other symbols, as `y * n[1] + y` on a lower face, once every trace has its
+        # endpoint form
+        lowered = substitute_traces(den, _box_rules!(Dict{Any, Any}(), v, den))
+        return isequal(Symbolics.simplify(Symbolics.expand(Symbolics.substitute(Num(lowered), rules))), 0)
     end
     function walk(ex)
         ex = safe_unwrap(ex)

@@ -223,6 +223,13 @@ Symbolics.@register_symbolic opaque(x)
     for bad in (1 - n[1]^2 - E1(t, Γ)^2, n[1])
         @test occursin("divides by an expression of the facet normal", errmsg(() -> slot_condition(ndu / bad ~ 0, Γ, ctxd, sd)))
     end
+    # a parameter with the name of a normal slot is not the normal
+    @parameters N₁
+    sysN = PDESystem(curlcurl, [absorbing(1), ics...], meshdomains, [t, x, y, z], collect(Evol), [γ, N₁]; name = :sys)
+    @test occursin(
+        "divides by an expression of the facet normal",
+        errmsg(() -> slot_condition(ndu ~ 1 / (1 + n[1] - N₁), Γ, SlotContext(sysN, vd), StateSlots(3, 3, 2)))
+    )
     # a pole in the normal on a mesh piece cannot cancel between the sides
     pm = (1 / n[1])^2
     sysm, vm, bmapm = meshanalysis([NormalDerivative(Γ)(E1(t, Γ)) + pm ~ pm, ics...])
@@ -484,7 +491,11 @@ end
         @test only(anr.natural).eq == 1 && symeq(only(anr.natural).Φ, slotted)
     end
     # a denominator that is zero on the face, whatever the value of y
-    for den in (Dx(x^2), Dx(x^2 * y), y * nl[1] + y, (1 + x + nl[2]) * y - y)
+    for den in (
+            Dx(x^2), Dx(x^2 * y), y * nl[1] + y, (1 + x + nl[2]) * y - y,
+            # two spellings of one trace
+            u(t, Γl) - u(t, 0.0, y), NormalDerivative(Γl)(u(t, Γl)) + Dx(u(t, 0.0, y)),
+        )
         bc = nl[1] * Dx(u(t, Γl)) + 1 / den ~ 1 / den
         @test occursin("undefined on this face", errmsg(() -> to_box_bcs(on_left(bc); time = t)))
         @test occursin("undefined on this face", errmsg(() -> slot_condition(bc, Γl, SlotContext(sysnd, vnd), StateSlots(2, 2, 0))))
