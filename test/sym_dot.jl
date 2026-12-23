@@ -28,6 +28,39 @@ pairwise(a, b) = mapreduce(((a_, b_),) -> a_ * b_, +, zip(a, b))
     end
 end
 
+# a vector whose `all` calls the predicate once, as `FillArrays.Fill` does
+struct Constant{T} <: AbstractVector{T}
+    value::T
+    n::Int
+end
+Base.size(v::Constant) = (v.n,)
+Base.getindex(v::Constant, ::Int) = v.value
+Base.all(f::Function, v::Constant) = f(v.value)
+
+@testset "sym_dot looks at every term for a repeat" begin
+    @variables x q[1:40]
+    # `Float16` rounds differently when the weights are added up first
+    a = ones(Float16, 2052)
+    a[1:2] .= 0.5
+    for b in (Constant(unwrap(x), 2052), fill(unwrap(x), 2052))
+        @test isequal(sym_dot(a, b), pairwise(a, b))
+    end
+
+    distinct = [unwrap(q[i]) for i in 1:40]
+    @test PDEBase._unmergeable(ones(40), distinct)
+    @test PDEBase._unmergeable(ones(40), view(distinct, 1:40))
+    @test !any(2:40) do i
+        b = copy(distinct)
+        b[i] = b[i - 1]
+        PDEBase._unmergeable(ones(40), b)
+    end
+    @test !any(2:40) do i
+        b = copy(distinct)
+        b[i] = b[1]
+        PDEBase._unmergeable(ones(40), b)
+    end
+end
+
 # the value and its type, or the type of the error
 function outcome(f)
     return try

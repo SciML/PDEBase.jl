@@ -98,14 +98,26 @@ end
 # number of terms, as for a row of a dense spectral differentiation matrix. Adding them all at
 # once orders the arithmetic differently, so it is only done when no two products can merge and
 # there is no type to promote: floating-point weights of one type, times distinct `Real` variables.
+# `b` is read more than once, so only containers that are known to return the same terms each
+# time are accepted. `a` may be any vector, such as the `SVector` of a stencil.
+const ArrayOrView{T} = Union{Vector{T}, SubArray{T, 1, <:Array}}
+
 _unmergeable(a, b) = false
 function _unmergeable(
-        a::AbstractVector{T}, b::Union{AbstractVector{SymRealTerm}, AbstractVector{SafeRealTerm}},
+        a::AbstractVector{T}, b::Union{ArrayOrView{SymRealTerm}, ArrayOrView{SafeRealTerm}},
     ) where {T <: AbstractFloat}
     isconcretetype(T) && axes(a) == axes(b) && !Base.has_offset_axes(b) || return false
-    length(b) > 8 && all(_isvariable, b) || return false
+    length(b) > 8 || return false
+    # a repeat among the first terms is found by comparison, before a set is allocated
+    for i in 1:8
+        _isvariable(b[i]) && !any(j -> isequal(b[j], b[i]), 1:(i - 1)) || return false
+    end
     seen = sizehint!(Set{eltype(b)}(), length(b))
-    return all(x -> !(x in seen) && (push!(seen, x); true), b)
+    for x in b
+        _isvariable(x) && !(x in seen) || return false
+        push!(seen, x)
+    end
+    return true
 end
 
 # a variable, or one called or indexed, as in `u(t)` and `u[1]`
@@ -119,7 +131,7 @@ end
 
 # `add_worker` is what `+(terms...)` calls, without compiling a method for each length of `terms`
 function _long_sym_dot(a, b)
-    terms = [a[i] * b[i] for i in eachindex(b)]
+    terms = [a_ * b_ for (a_, b_) in zip(a, b)]
     return SymbolicUtils.add_worker(SymbolicUtils.vartype(eltype(b)), terms)
 end
 
