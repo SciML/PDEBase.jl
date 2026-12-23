@@ -56,3 +56,24 @@ end
         @test isequal(outcome(() -> sym_dot(a, b)), outcome(() -> pairwise(a, b)))
     end
 end
+
+# only distinct variables with floating-point weights of one type are added at once
+@testset "sym_dot of products that could merge" begin
+    @variables x y q[1:9] u(..)
+    same = fill(unwrap(x), 9)
+    distinct = [unwrap(q[i]) for i in 1:9]
+    inputs = (
+        "mixed weight types" => (Real[0.5, -0.5, 2^53 + 1, -2^53, 1, 1, -1, -1, 0], same),
+        "abstract float weights" => (AbstractFloat[0.5, -0.5, big(2)^60, -big(2)^60, 1, 1, -1, -1, 0], same),
+        "repeated variable" => ([1.0e16, 1.0, -1.0e16, 1.0, 0.1, 0.2, 0.3, -0.6, 1.0], same),
+        "sums" => (ones(9), [i * unwrap(x) + unwrap(y) for i in 1:9]),
+        "products" => (ones(9), [i * unwrap(x) for i in 1:9]),
+        "called variables" => ([1.0 / i for i in 1:9], [unwrap(u(i)) for i in 1:9]),
+        "offset weights" => (view(ones(11), Base.IdentityUnitRange(2:10)), distinct),
+        "offset weights, repeated variable" => (view(ones(11), Base.IdentityUnitRange(2:10)), same),
+        "offset variables" => (ones(9), view([distinct; distinct], Base.IdentityUnitRange(2:10))),
+    )
+    @testset "$label" for (label, (a, b)) in inputs
+        @test isequal(outcome(() -> sym_dot(a, b)), outcome(() -> pairwise(a, b)))
+    end
+end

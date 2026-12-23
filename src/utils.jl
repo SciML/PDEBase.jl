@@ -88,25 +88,40 @@ const SymRealTerm = SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}
 const SafeRealTerm = SymbolicUtils.BasicSymbolic{SymbolicUtils.SafeReal}
 
 @inline function sym_dot(a, b)
-    # only vectors of those unwrapped symbolics: numbers and `Num` keep the pairwise sum
-    a isa AbstractVector && b isa AbstractVector{<:Union{SymRealTerm, SafeRealTerm}} &&
-        min(length(a), length(b)) > 8 && return _long_sym_dot(a, b)
+    _unmergeable(a, b) && return _long_sym_dot(a, b)
     return mapreduce((+), zip(a, b)) do (a_, b_)
         a_ * b_
     end
 end
 
 # Adding symbolic terms one at a time rebuilds the sum at every step, which is quadratic in the
-# number of terms, as for a row of a dense spectral differentiation matrix.
+# number of terms, as for a row of a dense spectral differentiation matrix. Adding them all at
+# once orders the arithmetic differently, so it is only done when no two products can merge:
+# floating-point weights of one type, times distinct variables.
+_unmergeable(a, b) = false
+function _unmergeable(
+        a::AbstractVector{T}, b::Union{AbstractVector{SymRealTerm}, AbstractVector{SafeRealTerm}},
+    ) where {T <: AbstractFloat}
+    isconcretetype(T) && !Base.has_offset_axes(a, b) || return false
+    n = min(length(a), length(b))
+    n > 8 && all(i -> _isvariable(b[i]), 1:n) || return false
+    seen = sizehint!(Set{eltype(b)}(), n)
+    return all(i -> !(b[i] in seen) && (push!(seen, b[i]); true), 1:n)
+end
+
+# a real variable, or one called or indexed, as in `u(t)` and `u[1]`
+function _isvariable(x)
+    SymbolicUtils.symtype(x) <: Real || return false
+    SymbolicUtils.issym(x) && return true
+    SymbolicUtils.isterm(x) || return false
+    op = SymbolicUtils.operation(x)
+    return op === getindex || op isa SymbolicUtils.BasicSymbolic
+end
+
+# `add_worker` is what `+(terms...)` calls, without compiling a method for each length of `terms`
 function _long_sym_dot(a, b)
     terms = [a_ * b_ for (a_, b_) in zip(a, b)]
-    # `add_worker` is what `+(terms...)` calls, without compiling a method for each length of
-    # `terms`. It takes one vartype: numbers among the terms or mixed vartypes are summed pairwise.
-    all(x -> x isa SymRealTerm, terms) &&
-        return SymbolicUtils.add_worker(SymbolicUtils.SymReal, terms)
-    all(x -> x isa SafeRealTerm, terms) &&
-        return SymbolicUtils.add_worker(SymbolicUtils.SafeReal, terms)
-    return foldl(+, terms)
+    return SymbolicUtils.add_worker(SymbolicUtils.vartype(eltype(b)), terms)
 end
 
 show_verbosemode(x) = false
