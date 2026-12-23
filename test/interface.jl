@@ -147,6 +147,39 @@ end
     end
 end
 
+opaque_field(t::Float64, x::Float64) = t + x
+
+# An operation that is no symbol, and one whose signature the arguments do not match
+SymbolicUtils.@syms typed_field(::Int, ::Int)::Real
+
+@testset "VariableMap does not call the operation $op" for (op, error) in
+    ((opaque_field, MethodError), (typed_field, ErrorException))
+    @parameters t x
+    dv = SymbolicUtils.Term{SymbolicUtils.SymReal}(
+        op, [Symbolics.unwrap(t), Symbolics.unwrap(x)]; type = Real,
+        shape = SymbolicUtils.ShapeVecT()
+    )
+    pdesys = PDESystem(
+        [Differential(t)(Num(dv)) ~ 0],
+        Equation[],
+        [t ∈ (0, 1), x ∈ (0, 1)],
+        [t, x],
+        [Num(dv)];
+        name = :pdebase_depvar_operation_test
+    )
+    v = VariableMap(pdesys)
+    @test v.ū[1] === dv
+    @test_throws error PDEBase.depvar(dv, v)
+
+    # A map with no variables yet, so that only `update_varmap!` sees the call
+    w = VariableMap(
+        Any[], Any[x], Any[], t, Dict(), Dict{Any, Any}(), Any[], Dict(), Dict(), Dict()
+    )
+    PDEBase.update_varmap!(w, dv)
+    @test only(w.ū) === dv
+    @test_throws error PDEBase.depvar(dv, w)
+end
+
 @testset "depvar does not allocate on a declared call" begin
     @parameters t x
     @variables u(..)

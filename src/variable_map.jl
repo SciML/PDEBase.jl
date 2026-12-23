@@ -64,16 +64,21 @@ function VariableMap(
     )
 end
 
-# The call of `u`'s operation on its arguments, as `depvar` would build it. Calling a symbolic
-# operation gives the call its metadata, shape and declared return type, so a `u` that has all
-# three is that call and needs no rebuilding.
+# The call of `u`'s operation on its arguments, as `depvar` would build it, or `nothing` where
+# building it could run user code or throw, which `depvar` then does when asked. Calling a
+# symbolic operation gives the call its metadata, shape and declared return type, so a `u` that
+# has all three is that call and needs no rebuilding.
 function _depvar_call(u)
+    u = safe_unwrap(u)
     op = operation(u)
+    op isa typeof(u) || return nothing
+    F = SymbolicUtils.symtype(op)
+    F <: SymbolicUtils.FnType || return nothing
     args = arguments(u)
-    op isa SymbolicUtils.BasicSymbolic && metadata(u) === metadata(op) &&
-        SymbolicUtils.shape(u) == SymbolicUtils.shape(op) &&
-        SymbolicUtils.symtype(u) === SymbolicUtils.promote_symtype(op, map(SymbolicUtils.symtype, args)...) &&
-        return u
+    signature = F.parameters[1]
+    signature === Tuple || Tuple{map(SymbolicUtils.symtype, args)...} <: signature || return nothing
+    metadata(u) === metadata(op) && SymbolicUtils.shape(u) == SymbolicUtils.shape(op) &&
+        SymbolicUtils.symtype(u) === SymbolicUtils.fntype_ret_type(F) && return u
     return op(args...)
 end
 
