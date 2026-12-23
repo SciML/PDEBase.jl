@@ -317,8 +317,9 @@ function _lookup_call(op, args_map, calls)
     args = args_map[op]
     call = get(calls, op, nothing)
     # `args` is shared and writable, and `op` may carry metadata the cached call's operation lacks
-    call isa typeof(op) && operation(call) === op && _identical(arguments(call), args) &&
-        return call
+    # Julia 1.10 boxes what `arguments` returns unless the call is inlined here
+    call isa typeof(op) && operation(call) === op &&
+        _identical((@inline arguments(call)), args) && return call
     return op(args...)
 end
 
