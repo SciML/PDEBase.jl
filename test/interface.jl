@@ -136,17 +136,13 @@ SymbolicUtils.@syms array_field(x::Real)[1:2]::Real
     @test isequal(call, operation(arrayop)(SymbolicUtils.arguments(arrayop)...))
 end
 
-opaque_field(t::Float64, x::Float64) = t + x
-
-# An operation that is no symbol, one whose signature the arguments do not match, and one whose
-# union return type cannot be called at all
+# An operation whose signature the arguments do not match, and one whose union return type
+# cannot be called at all
 SymbolicUtils.@syms typed_field(::Int, ::Int)::Real
 SymbolicUtils.@syms union_field(::Real, ::Real)::Union{Int, Float64}
 
 @testset "VariableMap does not call the operation $op" for (op, error) in
-    (
-        (opaque_field, MethodError), (typed_field, ErrorException), (union_field, MethodError),
-    )
+    ((typed_field, ErrorException), (union_field, MethodError))
     @parameters t x
     dv = SymbolicUtils.Term{SymbolicUtils.SymReal}(
         op, [Symbolics.unwrap(t), Symbolics.unwrap(x)]; type = Real,
@@ -170,6 +166,40 @@ SymbolicUtils.@syms union_field(::Real, ::Real)::Union{Int, Float64}
     @test only(w.ū) === dv
     @test only(w.depvar_ops) === op
     @test_throws error PDEBase.depvar(dv, w)
+end
+
+# An operation that is no symbol but user code, which does accept symbolic arguments
+struct CountingField
+    calls::Base.RefValue{Int}
+end
+(f::CountingField)(t, x) = (f.calls[] += 1; t + x)
+
+@testset "VariableMap does not run a user operation" begin
+    @parameters t x
+    op = CountingField(Ref(0))
+    dv = SymbolicUtils.Term{SymbolicUtils.SymReal}(
+        op, [Symbolics.unwrap(t), Symbolics.unwrap(x)]; type = Real,
+        shape = SymbolicUtils.ShapeVecT()
+    )
+    pdesys = PDESystem(
+        [Differential(t)(Num(dv)) ~ 0],
+        Equation[],
+        [t ∈ (0, 1), x ∈ (0, 1)],
+        [t, x],
+        [Num(dv)];
+        name = :pdebase_depvar_user_operation_test
+    )
+    v = VariableMap(pdesys)
+    @test op.calls[] == 0
+    @test isequal(PDEBase.depvar(dv, v), t + x)
+    @test op.calls[] == 1
+
+    # Only `update_varmap!` sees the call
+    w = empty_map(t, x)
+    PDEBase.update_varmap!(w, dv)
+    @test op.calls[] == 1
+    @test isequal(PDEBase.depvar(dv, w), t + x)
+    @test op.calls[] == 2
 end
 
 @testset "depvar does not allocate on a declared call" begin
