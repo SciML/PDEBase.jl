@@ -570,6 +570,10 @@ end
     for data in (
             sqrt(-1 - n[1]^2), log(-2 + square), log2(-1 - x^2), log10(-1 - t^2 * n[2]^2), log1p(-2 - n[1]^2),
             acosh(square - 1), asin(2 + n[1]^2), acos(-2 - n[1]^2), atanh(2 + x^2), (-1 - n[1]^2)^0.5,
+            # no finite value at the end of an open domain
+            log(-n[1]^2), log2(-x^2), log10(square - 1), log1p(-1 - n[1]^2), atanh(square), atanh(-1 - n[1]^2),
+            # integers and rationals are exact, whatever their size
+            sqrt(-1 - 100000000 * n[1]^2), sqrt(-1 // 10^12 - n[1]^2), asin(1 + 1 // 10^12 + x^2),
             n[2] * exp(sqrt(-1 - n[1]^2)), ifelse(sqrt(-1 - n[1]^2) > 0, 1.0, 2.0),
         )
         @test refused(() -> on_mesh(data))
@@ -580,10 +584,17 @@ end
             # defined for some unit normals, or undefined only by rounding
             log(n[1]), log(1 + n[1]), sqrt(n[1]), acos(n[1]), asin(sum(n) / sqrt(3)), sqrt(square - 1), sqrt(1 - square),
             sqrt(0.3 - 0.1 * square - 0.2 * square), acos(square), sqrt(1.0e12 * (0.3 - 0.1 * square - 0.2 * square)),
+            # the end of a closed domain, and data that only touches the end of an open one
+            sqrt(-n[1]^2), acosh(square), acosh(1 - n[1]^2), asin(square), asin(1 + n[1]^2), acos(-1 - x^2), (-x^2)^(1 // 2),
+            log(n[1]^2), log(square), log(1 - n[1]^2), log1p(-n[1]^2), log1p(-square * (1 // 2)), atanh(n[1]^2), atanh(square * (1 // 2)), atanh(-n[1]^2),
+            sqrt(1 - 100000000 * n[1]^2), sqrt(100000000 * (square - 1)), sqrt(typemin(Int) + typemax(Int) * square + 1),
+            asin(typemin(Int) + typemax(Int) * square),
             # the sign of a parameter is unknown, and an integer power is defined for a negative base
             sqrt(-1 - γ), sqrt(γ * n[1]), (-1 - n[1]^2)^3, abs(-1 - n[1]^2),
             # the branch may never be selected, and the derivative is defined
             ifelse(y > 5, sqrt(-1 - n[1]^2), 1.0), Dx(log(-1 - x^2)),
+            # known limits: no branch is valid, and the derivative is not defined either
+            ifelse(y > 0, sqrt(-1 - x^2), sqrt(-2 - x^2)), Dx(sqrt(-1 - x^2)),
         )
         @test on_mesh(data) isa Num
     end

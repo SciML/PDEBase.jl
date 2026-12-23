@@ -59,10 +59,13 @@ unit normal: `(1 + n[1]^2) * NormalDerivative(Γ)(u(t, Γ)) ~ 0` is accepted, wh
 `n[1] == 0`. A side that divides by zero is an error too: on a box face with the numeric normal and
 the face coordinate put in, on any other piece when the denominator holds the normal and is not
 provably nonzero. The proof is conservative and can refuse a valid expression, such as
-`1 + n[1] + n[1]^2`. Data that applies a function such as `sqrt`, `log` or `acos` outside its real
-domain for every unit normal and every coordinate value, such as `sqrt(-1 - n[1]^2)`, is an error as well.
-`log(n[1])` on a piece that is not a box face is accepted, because the normals of its facets are not
-known here; it is up to the backend to evaluate it where it is defined. `match_flux` and
+`1 + n[1] + n[1]^2`. Data that applies a function such as `sqrt`, `log` or `acos` where it has no finite real value for
+any unit normal and any coordinate value, such as `sqrt(-1 - n[1]^2)` or `log(-n[1]^2)`, is an error as well.
+This check refuses only what it can prove. It accepts `log(n[1])` on a piece that is not a box face,
+because the normals of its facets are not known here; it is up to the backend to evaluate it where it is
+defined. It does not look into the branches of an `ifelse` whose guard has no known value, even if both
+are undefined, nor into a derivative of data, such as `Dx(sqrt(-1 - x^2))`, and with floating-point constants
+it accepts data that is outside the domain by no more than a rounding margin. `match_flux` and
 `route_natural` make none of these checks: they match symbolically and
 do not judge where a scale vanishes or where the data is defined.
 

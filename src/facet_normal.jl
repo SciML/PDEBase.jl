@@ -167,21 +167,31 @@ function _check_sides_finite(v, sides, rules, label)
     return nothing
 end
 
-# The closed interval outside which a function has no real value.
-const _REAL_DOMAINS = Dict{Any, Tuple{Int, Union{Int, Nothing}}}(
-    sqrt => (0, nothing), log => (0, nothing), log2 => (0, nothing), log10 => (0, nothing),
-    log1p => (-1, nothing), acosh => (1, nothing), asin => (-1, 1), acos => (-1, 1), atanh => (-1, 1),
+# The ends `lo` and `hi` of the real domain of a function, and whether they are open: `log(0)` is not finite.
+const _REAL_DOMAINS = Dict{Any, Tuple{Int, Union{Int, Nothing}, Bool}}(
+    sqrt => (0, nothing, false), log => (0, nothing, true), log2 => (0, nothing, true), log10 => (0, nothing, true),
+    log1p => (-1, nothing, true), acosh => (1, nothing, false), asin => (-1, 1, false), acos => (-1, 1, false),
+    atanh => (-1, 1, true),
 )
 
-function _largest_constant(ex)
+function _constants!(constants, ex)
     ex = safe_unwrap(ex)
     c = unwrap_const(ex)
-    c isa Number && return Float64(abs(c))
-    return iscall(ex) ? maximum(_largest_constant, arguments(ex); init = 0.0) : 0.0
+    c isa Number && return push!(constants, c)
+    iscall(ex) && foreach(a -> _constants!(constants, a), arguments(ex))
+    return constants
+end
+
+# How far a bound on `ex` must pass the end of a domain, so that rounding in the constants does not decide.
+# Bounds on integers and rationals are exact.
+function _rounding_margin(ex)
+    constants = _constants!(Number[], ex)
+    all(c -> c isa Union{Integer, Rational}, constants) && return 0
+    return sqrt(eps()) * max(1.0, maximum(c -> Float64(abs(c)), constants))
 end
 
 """
-Throw an `ArgumentError` if a written side of the condition `label` applies a function outside its real domain
+Throw an `ArgumentError` if a written side of the condition `label` applies a function where it has no finite real value
 for every unit normal and every value of the real `coordinates`, as `sqrt(-1 - n[1]^2)`.
 `rules` holds the numeric normal and the face coordinate on a box face and is empty on any other piece. The
 facets of such a piece are not known here, so `log(n[1])`, which is defined where `n[1] > 0`, is accepted.
@@ -189,10 +199,12 @@ facets of such a piece are not known here, so `log(n[1])`, which is defined wher
 function _check_data_domains(sides, rules, coordinates, label)
     # every facet normal of a condition is that of one piece
     n = normal(operation(first(foldl(_normal_terms!, sides; init = Any[]))).piece)
-    # the margin keeps rounding in the constants from deciding the sign
-    function positive(ex, margin)
+    # is `ex` above `limit`, or with `open` at least `limit`, everywhere?
+    function exceeds(ex, limit, open)
         bound = StrongForm._normal_lower_bound(ex, n, coordinates)
-        return bound !== nothing && isfinite(bound) && bound > margin
+        bound !== nothing && isfinite(bound) || return false
+        excess, margin = bound - limit, _rounding_margin(ex)
+        return excess > margin || open && excess == margin
     end
     function walk(ex)
         ex = safe_unwrap(ex)
@@ -206,13 +218,12 @@ function _check_data_domains(sides, rules, coordinates, label)
         end
         foreach(walk, args)
         exponent = op === (^) ? unwrap_const(safe_unwrap(args[2])) : nothing
-        domain = exponent isa Real && !isinteger(exponent) ? (0, nothing) : get(_REAL_DOMAINS, op, nothing)
+        domain = exponent isa Real && !isinteger(exponent) ? (0, nothing, false) : get(_REAL_DOMAINS, op, nothing)
         domain === nothing && return nothing
-        lo, hi = domain
+        lo, hi, open = domain
         arg = Symbolics.substitute(Num(args[1]), rules)
-        margin = sqrt(eps()) * max(1.0, _largest_constant(arg))
-        (positive(lo - arg, margin) || hi !== nothing && positive(arg - hi, margin)) &&
-            throw(ArgumentError("the condition $label is undefined for every value of its facet normal and coordinates: $(Symbolics.wrap(ex)) has no real value"))
+        (exceeds(-arg, -lo, open) || hi !== nothing && exceeds(arg, hi, open)) &&
+            throw(ArgumentError("the condition $label is undefined for every value of its facet normal and coordinates: $(Symbolics.wrap(ex)) has no finite real value"))
         return nothing
     end
     foreach(walk, sides)
