@@ -246,6 +246,16 @@ returned components follow the array's index order.
 MethodOfLines.jl (`MOLMetadata`) and NeuralPDE.jl (`PINNMetadata`) are the reference
 implementations.
 
+Reverse-mode differentiation of `sol[sym]`, `sol[sym, inds...]` and `sol(args...; dv)` is
+opt-in. A discretizer opts in by making its metadata a subtype of
+`SciMLBase.AbstractDifferentiableDiscretizationMetadata{Val(hasTime)}` (itself a subtype of
+`AbstractDiscretizationMetadata`) and implementing `SciMLBase.pde_index_cotangent` and
+`SciMLBase.pde_call_cotangent`, which map the cotangent of a field or of an evaluation back
+to `sol.original_sol`. SciMLBase then provides the rules for ChainRulesCore, Mooncake and
+Enzyme; see its
+[reverse-mode differentiation](https://docs.sciml.ai/SciMLBase/stable/interfaces/PDE/#Reverse-mode-differentiation)
+section for the contract of the two hooks.
+
 ## Minimal Implementation
 
 The following skeleton shows the intended generic dispatch. A real package must
