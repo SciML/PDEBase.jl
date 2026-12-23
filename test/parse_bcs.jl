@@ -1,6 +1,7 @@
 using PDEBase
 using PDEBase: parse_bcs
 using ModelingToolkit
+import Symbolics
 using Symbolics: unwrap
 using Test
 import DomainSets
@@ -181,6 +182,26 @@ rect_domains = [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)]
             eqs, bcs, [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)], [t, x], [u(t, x), w(t, x)]
         )
         check_equivalence(coupled, t)
+    end
+
+    @testset "many coupled variables" begin
+        n = 12
+        fields = [Symbolics.variable(Symbol(:v, i); T = Symbolics.FnType{Tuple, Real, Nothing}) for i in 1:n]
+        U = [f(t, x, y) for f in fields]
+        eqs = [Dt(U[i]) ~ Dxx(U[i]) + Dyy(U[i]) + U[mod1(i + 1, n)] for i in 1:n]
+        bcs = Equation[]
+        for i in 1:n
+            f, g = fields[i], fields[mod1(i + 1, n)]
+            append!(
+                bcs, [
+                    f(0, x, y) ~ 0, Dx(f(t, 0, y)) + f(t, 0, y) + g(t, 0, y) ~ 0, f(t, 1, y) ~ g(t, 1, y),
+                    Dt(f(t, x, 0)) ~ Dy(g(t, x, 0)), f(t, x, 1) ~ f(t, x, 0),
+                ]
+            )
+        end
+        domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+        @named many = PDESystem(eqs, bcs, domains, [t, x, y], U)
+        check_equivalence(many, t)
     end
 
     @testset "complex boundary conditions" begin
