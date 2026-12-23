@@ -83,9 +83,13 @@ end
 
 insert(args...) = insert!(args[1], args[2:end]...)
 
+# the symbolics `SymbolicUtils.add_worker` can add, which leaves out `TreeReal`
+const SymRealTerm = SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}
+const SafeRealTerm = SymbolicUtils.BasicSymbolic{SymbolicUtils.SafeReal}
+
 @inline function sym_dot(a, b)
-    # only vectors of unwrapped symbolics: numbers and `Num` keep the pairwise sum
-    a isa AbstractVector && b isa AbstractVector{<:SymbolicUtils.BasicSymbolic} &&
+    # only vectors of those unwrapped symbolics: numbers and `Num` keep the pairwise sum
+    a isa AbstractVector && b isa AbstractVector{<:Union{SymRealTerm, SafeRealTerm}} &&
         min(length(a), length(b)) > 8 && return _long_sym_dot(a, b)
     return mapreduce((+), zip(a, b)) do (a_, b_)
         a_ * b_
@@ -96,9 +100,13 @@ end
 # number of terms, as for a row of a dense spectral differentiation matrix.
 function _long_sym_dot(a, b)
     terms = [a_ * b_ for (a_, b_) in zip(a, b)]
-    all(x -> x isa SymbolicUtils.BasicSymbolic, terms) || return foldl(+, terms)
-    # what `+(terms...)` calls, without compiling a method for each length of `terms`
-    return SymbolicUtils.add_worker(SymbolicUtils.vartype(first(terms)), terms)
+    # `add_worker` is what `+(terms...)` calls, without compiling a method for each length of
+    # `terms`. It takes one vartype: numbers among the terms or mixed vartypes are summed pairwise.
+    all(x -> x isa SymRealTerm, terms) &&
+        return SymbolicUtils.add_worker(SymbolicUtils.SymReal, terms)
+    all(x -> x isa SafeRealTerm, terms) &&
+        return SymbolicUtils.add_worker(SymbolicUtils.SafeReal, terms)
+    return foldl(+, terms)
 end
 
 show_verbosemode(x) = false

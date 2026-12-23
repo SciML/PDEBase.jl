@@ -1,5 +1,6 @@
 using PDEBase
 using PDEBase: sym_dot
+using SymbolicUtils
 using Symbolics
 using Symbolics: unwrap
 using Test
@@ -24,5 +25,34 @@ pairwise(a, b) = mapreduce(((a_, b_),) -> a_ * b_, +, zip(a, b))
             @test isequal(sym_dot(a, b), pairwise(a, b))
             @test typeof(sym_dot(a, b)) === typeof(pairwise(a, b))
         end
+    end
+end
+
+# the value and its type, or the type of the error
+function outcome(f)
+    return try
+        x = f()
+        (x, typeof(x))
+    catch e
+        typeof(e)
+    end
+end
+
+@testset "sym_dot by vartype" begin
+    sym(V, name) = SymbolicUtils.Sym{V}(name; type = Real)
+    x, y = sym(SymbolicUtils.TreeReal, :x), sym(SymbolicUtils.SymReal, :y)
+    z = sym(SymbolicUtils.SafeReal, :z)
+    n = 9
+    weights = ones(n)
+    inputs = (
+        "SafeReal" => (weights, fill(z, n)),
+        "TreeReal" => (weights, fill(x, n)),
+        "SymReal and TreeReal" => (weights, [fill(y, n - 1); x]),
+        "SymReal and SafeReal" => (weights, [fill(y, n - 1); z]),
+        "TreeReal times SymReal" => (fill(x, n), fill(y, n)),
+        "SafeReal times SymReal" => (fill(z, n), fill(y, n)),
+    )
+    @testset "$label" for (label, (a, b)) in inputs
+        @test isequal(outcome(() -> sym_dot(a, b)), outcome(() -> pairwise(a, b)))
     end
 end
