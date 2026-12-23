@@ -558,3 +558,60 @@ end
     bmapess = boundarymap(sysess.bcs, vess, NormalBoxDisc(t))
     @test occursin("contains the facet normal but no derivative of a trace", errmsg(() -> analyse(sysess, vess, bmapess)))
 end
+
+@testset "data outside its real domain for every facet normal is refused, and only that" begin
+    refused(f) = occursin("is undefined for every value of its facet normal", string(errmsg(f)))
+    # mesh piece: the facets are unknown, so data defined for some unit normal is accepted
+    sys, v, _ = meshanalysis([absorbing(1), ics...])
+    ctx, s = SlotContext(sys, v), StateSlots(3, 3, 1)
+    dnE = NormalDerivative(Γ)(E1(t, Γ))
+    on_mesh(data) = slot_condition(dnE + n[1] * E1(t, Γ) ~ data, Γ, ctx, s)
+    square = sum(n .^ 2)
+    for data in (
+            sqrt(-1 - n[1]^2), log(-2 + square), log2(-1 - x^2), log10(-1 - t^2 * n[2]^2), log1p(-2 - n[1]^2),
+            acosh(square - 1), asin(2 + n[1]^2), acos(-2 - n[1]^2), atanh(2 + x^2), (-1 - n[1]^2)^0.5,
+            n[2] * exp(sqrt(-1 - n[1]^2)), ifelse(sqrt(-1 - n[1]^2) > 0, 1.0, 2.0),
+        )
+        @test refused(() -> on_mesh(data))
+    end
+    for data in (
+            # the probes of the review of #164, written with the facet normal
+            clamp(y, 0, Inf), sqrt(3 - sum(n)^2),
+            # defined for some unit normals, or undefined only by rounding
+            log(n[1]), log(1 + n[1]), sqrt(n[1]), acos(n[1]), asin(sum(n) / sqrt(3)), sqrt(square - 1), sqrt(1 - square),
+            sqrt(0.3 - 0.1 * square - 0.2 * square), acos(square), sqrt(1.0e12 * (0.3 - 0.1 * square - 0.2 * square)),
+            # the sign of a parameter is unknown, and an integer power is defined for a negative base
+            sqrt(-1 - γ), sqrt(γ * n[1]), (-1 - n[1]^2)^3, abs(-1 - n[1]^2),
+            # the branch may never be selected, and the derivative is defined
+            ifelse(y > 5, sqrt(-1 - n[1]^2), 1.0), Dx(log(-1 - x^2)),
+        )
+        @test on_mesh(data) isa Num
+    end
+    # undefined data cannot cancel between the sides
+    undefined = sqrt(-1 - n[1]^2)
+    @test refused(() -> slot_condition(dnE + undefined ~ undefined, Γ, ctx, s))
+    # a condition without the normal is not checked
+    @test slot_condition(dnE ~ sqrt(-1 - x^2), Γ, ctx, s) isa Num
+
+    # box face: the normal and the face coordinate have values, so more is decided
+    rect = Rectangle(0.0 .. 1.0, 0.0 .. 2.0)
+    Γl, Γr = boundarypiece(rect, :left), boundarypiece(rect, :right)
+    heat = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))
+    function on_box(data, Γ)
+        bc = normal(Γ)[1] * Dx(u(t, Γ)) ~ data(normal(Γ))
+        sys = PDESystem([heat], [u(0, x, y) ~ 0, bc], [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys)
+        ctx = SlotContext(sys, VariableMap(sys, NormalBoxDisc(t)))
+        return (() -> to_box_bcs(sys; time = t), () -> slot_condition(bc, Γ, ctx, StateSlots(1, 2, 1)))
+    end
+    for data in (n -> sqrt(n[1] * (1 + y^2)), n -> log(n[1] - y^2), n -> sqrt(x - 1 / 2 + n[2] - y^2))
+        @test all(refused, on_box(data, Γl))
+    end
+    for (data, Γ) in (
+            (n -> sqrt(n[1] * (1 + y^2)), Γr), (n -> sqrt(x - 1 / 2 + n[2] - y^2), Γr), (n -> sqrt(n[1] * k), Γl),
+            # the unit length is that of the normal, not of the coordinates
+            (n -> sqrt(x^2 + y^2 - 2), Γl), (n -> sqrt(2 - x^2 - y^2), Γl),
+            (n -> ifelse(n[1] > 0, sqrt(n[1] * (1 + y^2)), 1.0), Γl), (n -> ifelse(y > 5, sqrt(n[1] * (1 + y^2)), 1.0), Γl),
+        )
+        @test all(f -> errmsg(f) === nothing, on_box(data, Γ))
+    end
+end

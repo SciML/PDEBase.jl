@@ -166,3 +166,55 @@ function _check_sides_finite(v, sides, rules, label)
     foreach(walk, map(unwrap, sides))
     return nothing
 end
+
+# The closed interval outside which a function has no real value.
+const _REAL_DOMAINS = Dict{Any, Tuple{Int, Union{Int, Nothing}}}(
+    sqrt => (0, nothing), log => (0, nothing), log2 => (0, nothing), log10 => (0, nothing),
+    log1p => (-1, nothing), acosh => (1, nothing), asin => (-1, 1), acos => (-1, 1), atanh => (-1, 1),
+)
+
+function _largest_constant(ex)
+    ex = safe_unwrap(ex)
+    c = unwrap_const(ex)
+    c isa Number && return Float64(abs(c))
+    return iscall(ex) ? maximum(_largest_constant, arguments(ex); init = 0.0) : 0.0
+end
+
+"""
+Throw an `ArgumentError` if a written side of the condition `label` applies a function outside its real domain
+for every unit normal and every value of the real `coordinates`, as `sqrt(-1 - n[1]^2)`.
+`rules` holds the numeric normal and the face coordinate on a box face and is empty on any other piece. The
+facets of such a piece are not known here, so `log(n[1])`, which is defined where `n[1] > 0`, is accepted.
+"""
+function _check_data_domains(sides, rules, coordinates, label)
+    # every facet normal of a condition is that of one piece
+    n = normal(operation(first(foldl(_normal_terms!, sides; init = Any[]))).piece)
+    # the margin keeps rounding in the constants from deciding the sign
+    function positive(ex, margin)
+        bound = StrongForm._normal_lower_bound(ex, n, coordinates)
+        return bound !== nothing && isfinite(bound) && bound > margin
+    end
+    function walk(ex)
+        ex = safe_unwrap(ex)
+        # the derivative of data can be defined where the data is not
+        iscall(ex) && !(operation(ex) isa Differential) || return nothing
+        op, args = operation(ex), arguments(ex)
+        if op === ifelse
+            walk(args[1])
+            selected = _numeric_value(args[1], rules)
+            return selected isa Bool ? walk(selected ? args[2] : args[3]) : nothing
+        end
+        foreach(walk, args)
+        exponent = op === (^) ? unwrap_const(safe_unwrap(args[2])) : nothing
+        domain = exponent isa Real && !isinteger(exponent) ? (0, nothing) : get(_REAL_DOMAINS, op, nothing)
+        domain === nothing && return nothing
+        lo, hi = domain
+        arg = Symbolics.substitute(Num(args[1]), rules)
+        margin = sqrt(eps()) * max(1.0, _largest_constant(arg))
+        (positive(lo - arg, margin) || hi !== nothing && positive(arg - hi, margin)) &&
+            throw(ArgumentError("the condition $label is undefined for every value of its facet normal and coordinates: $(Symbolics.wrap(ex)) has no real value"))
+        return nothing
+    end
+    foreach(walk, sides)
+    return nothing
+end

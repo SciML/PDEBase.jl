@@ -258,6 +258,7 @@ function _lower_bc(v, bc::Union{Equation, Pair})
             face_rules[unwrap(term)] = isequal(indvars(v)[_normal_component(term)], iv) ? sign : 0
         end
         _check_sides_finite(v, (lhs, rhs), face_rules, bc)
+        _check_data_domains((lhs, rhs), face_rules, Any[indvars(v); v.time], bc)
         _check_box_normal_derivative(v, lhs, rhs, bc)
     end
     return bc isa Pair ? Pair(lowered...) : Equation(lowered...)

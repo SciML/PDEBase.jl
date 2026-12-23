@@ -221,11 +221,13 @@ function _slot_unrestricted(eq::Equation, face, ctx::SlotContext, slots)
                 face_rules[unwrap(term)] = values[_normal_component(term)]
             end
             _check_sides_finite(ctx.v, (eq.lhs, eq.rhs), face_rules, label)
+            _check_data_domains((eq.lhs, eq.rhs), face_rules, Any[ctx.sivs; ctx.t], label)
         else
             # checked as written: a parameter may have the name of a slot
             n = normal(loc.piece)
             any(side -> _divides_by_normal(side, n, Any[ctx.sivs; ctx.t; _trace_calls(ctx, side)]), (eq.lhs, eq.rhs)) &&
                 error("the condition $eq on $(_where(loc)) divides by an expression of the facet normal that can vanish on a facet")
+            _check_data_domains((eq.lhs, eq.rhs), Dict{Any, Any}(), Any[ctx.sivs; ctx.t], label)
         end
         restricted = restrict_to_face(Num(B), face, ctx, slots)
         residual = Symbolics.simplify(Symbolics.expand(restricted))
