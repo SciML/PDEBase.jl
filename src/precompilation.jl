@@ -50,5 +50,10 @@ using PrecompileTools
 
         # Precompile recursive_unwrap
         recursive_unwrap(term_sym)
+
+        # Precompile depvar's lookup, on a hit and on a miss
+        args_map = Dict(operation(u_term) => arguments(u_term))
+        _lookup_call(operation(u_term), args_map, Dict{Any, Any}(operation(u_term) => u_term))
+        _lookup_call(operation(u_term), args_map, Dict{Any, Any}())
     end
 end
