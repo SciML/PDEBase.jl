@@ -305,12 +305,15 @@ all_ivs(u, v::VariableMap) = v.args[operation(u)]
 
 Reconstruct dependent variable `u` with the argument ordering stored in `v`.
 """
-function depvar(u, v::VariableMap)
-    op = operation(u)
-    args = v.args[op]
-    call = get(v.declared_calls, op, nothing)
+depvar(u, v::VariableMap) = _lookup_call(operation(u), v.args, v.declared_calls)
+
+# A function barrier: the fields of `VariableMap` are untyped, and a hit must not allocate.
+function _lookup_call(op, args_map, calls)
+    args = args_map[op]
+    call = get(calls, op, nothing)
     # `args` is shared and writable, and `op` may carry metadata the cached call's operation lacks
-    call !== nothing && operation(call) === op && _identical(arguments(call), args) && return call
+    call isa typeof(op) && operation(call) === op && _identical(arguments(call), args) &&
+        return call
     return op(args...)
 end
 
