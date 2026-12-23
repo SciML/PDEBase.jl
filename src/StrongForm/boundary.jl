@@ -51,7 +51,7 @@ end
 # `substitute_traces`: traces become `U`, their first derivatives `G`, their normal derivatives
 # `N·G`, coordinates `X`, time `T` and parameters `P`. Only trace-free subexpressions are
 # derivative-expanded (spec §3.3 trap).
-function _slot_rules!(rules, ctx::SlotContext, ex, loc, slots, label)
+function _slot_rules!(rules, ctx::SlotContext, ex, loc, slots, label, licensed)
     ex = unwrap(ex)
     haskey(rules, ex) && return rules
     if !iscall(ex)
@@ -66,7 +66,7 @@ function _slot_rules!(rules, ctx::SlotContext, ex, loc, slots, label)
     end
     op = operation(ex)
     if op isa SymbolicUtils.Operator
-        rules[ex] = _slot_operator(ctx, op, ex, loc, slots, label)
+        rules[ex] = _slot_operator(ctx, op, ex, loc, slots, label, licensed)
         return rules
     end
     f = _field(ctx, ex)
@@ -75,17 +75,23 @@ function _slot_rules!(rules, ctx::SlotContext, ex, loc, slots, label)
         rules[ex] = unwrap(slots.U[f])
         return rules
     end
-    foreach(a -> _slot_rules!(rules, ctx, a, loc, slots, label), arguments(ex))
+    foreach(a -> _slot_rules!(rules, ctx, a, loc, slots, label, licensed), arguments(ex))
     return rules
 end
 
+# A condition that holds the facet normal of its own location may use Cartesian derivatives of
+# traces on a piece: the user builds the contraction with the normal.
 function _slot_expression(ctx::SlotContext, ex, loc, slots, label)
-    rules = _slot_rules!(Dict{Any, Any}(), ctx, ex, loc, slots, label)
+    licensed = _has_facet_normal(ex, piece -> isequal(location(ctx.v, [Piece(piece)]), loc))
+    rules = _slot_rules!(Dict{Any, Any}(), ctx, ex, loc, slots, label, licensed)
     return unwrap(assert_no_traces(substitute_traces(ex, rules)))
 end
 
-function _slot_operator(ctx::SlotContext, op::Differential, ex, loc, slots, label)
+_has_coordinate(ctx::SlotContext, f, x) = any(a -> isequal(a, x), ctx.args[ctx.ops[f]])
+
+function _slot_operator(ctx::SlotContext, op::Differential, ex, loc, slots, label, licensed)
     inner = unwrap(only(arguments(ex)))
+    _check_normal_not_differentiated(ex)
     f = _field(ctx, inner)
     if f === nothing
         _has_trace(ctx, inner) && error(
@@ -106,8 +112,10 @@ function _slot_operator(ctx::SlotContext, op::Differential, ex, loc, slots, labe
             error("time derivative of a trace is not supported in a boundary condition: $(wrap(ex))")
         error("derivative in $(op.x), which is not an independent variable of the system, in a boundary condition: $(wrap(ex))")
     end
-    loc isa Piece && error(
-        "$(wrap(ex)) is a Cartesian derivative of a trace on $(loc.piece), which equals the normal derivative only on a planar piece perpendicular to $(op.x); write the normal derivative NormalDerivative($(loc.piece))(…)"
+    # beside a facet normal, a derivative in a coordinate the field does not have is zero, not a gradient
+    licensed && !_has_coordinate(ctx, f, op.x) && return unwrap(Num(0))
+    loc isa Piece && !licensed && error(
+        "$(wrap(ex)) is a Cartesian derivative of a trace on $(loc.piece), which equals the normal derivative only on a planar piece perpendicular to $(op.x); write the normal derivative NormalDerivative($(loc.piece))(…), or include PDEBase.normal($(loc.piece)) in the condition to build the contraction yourself"
     )
     op.order == 1 ||
         error("derivative of order $(op.order) in a boundary condition is not supported: $(wrap(ex))")
@@ -115,7 +123,7 @@ function _slot_operator(ctx::SlotContext, op::Differential, ex, loc, slots, labe
 end
 
 # `NormalDerivative(Γ)(u_f(t, Γ))` is `N·G_f` (spec §5.3), with the numeric normal on a box face.
-function _slot_operator(ctx::SlotContext, op::NormalDerivative, ex, loc, slots, label)
+function _slot_operator(ctx::SlotContext, op::NormalDerivative, ex, loc, slots, label, licensed)
     inner = unwrap(only(arguments(ex)))
     f = _field(ctx, inner)
     f === nothing && error(
@@ -131,10 +139,22 @@ function _slot_operator(ctx::SlotContext, op::NormalDerivative, ex, loc, slots, 
     _check_on_location(ctx, inner, f, loc, label)
     dim = length(ctx.sivs)
     n = _normal(loc, ctx, slots)
-    return unwrap(sum(n[d] * slots.G[(f - 1) * dim + d] for d in 1:dim))
+    # beside a facet normal, only the coordinates the field has, as for a Cartesian derivative
+    return unwrap(sum(n[d] * slots.G[(f - 1) * dim + d] for d in 1:dim if !licensed || _has_coordinate(ctx, f, ctx.sivs[d]); init = 0))
 end
 
-function _slot_operator(ctx::SlotContext, op, ex, loc, slots, label)
+# A component of the facet normal is `N[d]` on a piece and the numeric `±e` on a box face.
+function _slot_operator(ctx::SlotContext, op::FacetNormal, ex, loc, slots, label, licensed)
+    oploc = location(ctx.v, [Piece(op.piece)])
+    isequal(oploc, loc) ||
+        error("$(wrap(ex)) is the normal of $(op.piece), but the condition $label is on $(_where(loc)); write the condition on the normal's piece")
+    d = _normal_component(ex)
+    d <= length(ctx.sivs) ||
+        error("$(wrap(ex)) is component $d of the normal, but the system has $(length(ctx.sivs)) spatial independent variables")
+    return unwrap(_normal(loc, ctx, slots)[d])
+end
+
+function _slot_operator(ctx::SlotContext, op, ex, loc, slots, label, licensed)
     return error("operator $op is not supported in a boundary condition: $(wrap(ex))")
 end
 
@@ -151,20 +171,65 @@ The residual `eq.lhs - eq.rhs` of a boundary condition on `face`, a `PDEBase.Box
 `BoundaryPiece`, in slot form: each trace `u_f` becomes `U[f]`, `Dx_d(u_f)` becomes
 `G[(f-1)*dim+d]` and `NormalDerivative(Γ)(u_f)` becomes `Σ_d N[d] G[(f-1)*dim+d]`. On a box face
 the normal is the face's `±e_iv` and the face coordinate becomes its endpoint value; on a piece
-the normal stays the symbolic slots `N`, and a Cartesian derivative of a trace is an error.
+the normal stays the symbolic slots `N`. A component of `PDEBase.normal(Γ)` becomes `N[d]` (or the
+numeric normal on a box face), and a Cartesian derivative of a trace on a piece is an error unless
+the condition also holds the normal of that piece. In a condition with a facet normal, a derivative of
+`u_f` in a coordinate it is not declared with is zero. A condition with the symbolic normal but no
+derivative of a trace is an error.
 Traces are replaced with `PDEBase.substitute_traces`. Errors if a trace or any other unslotted
 symbol remains. Only trace-free subexpressions are derivative-expanded (spec §3.3 trap).
 """
 slot_condition(eq::Equation, face, ctx::SlotContext, slots) =
     restrict_to_face(_slot_unrestricted(eq, face, ctx, slots), face, ctx, slots)
 
+# Every facet normal in `ex` must be that of `loc`.
+function _check_normals_at(ctx::SlotContext, ex, loc, slots, label)
+    iscall(ex) || return nothing
+    op = operation(ex)
+    op isa FacetNormal && return _slot_operator(ctx, op, ex, loc, slots, label, true)
+    op isa Union{Differential, NormalDerivative} && _check_normal_not_differentiated(ex)
+    foreach(a -> _check_normals_at(ctx, unwrap(a), loc, slots, label), arguments(ex))
+    return nothing
+end
+
+# The distinct trace calls of dependent variables in `ex`: real-valued, like the state slots they become.
+function _trace_calls(ctx::SlotContext, ex, calls = Any[])
+    ex = unwrap(ex)
+    iscall(ex) || return calls
+    _field(ctx, ex) !== nothing ? any(c -> isequal(c, ex), calls) || push!(calls, ex) :
+        foreach(a -> _trace_calls(ctx, a, calls), arguments(ex))
+    return calls
+end
+
 function _slot_unrestricted(eq::Equation, face, ctx::SlotContext, slots)
     loc = _location(ctx, face)
+    # each side is checked on its own, so a misplaced normal cannot cancel in the difference
+    foreach(side -> _check_normals_at(ctx, unwrap(side), loc, slots, "$eq on $(_where(loc))"), (eq.lhs, eq.rhs))
     B = _slot_expression(ctx, unwrap(eq.lhs - eq.rhs), loc, slots, "$eq on $(_where(loc))")
     slotset = Set(unwrap.(vcat(slots.U, slots.G, slots.X, [slots.T], slots.N, slots.P)))
     leftover = unique(_leftovers!(Any[], B, slotset, false))
     isempty(leftover) ||
         error("unresolved symbols $(Num.(leftover)) in boundary condition $eq on $(_where(loc)); declare them as parameters or register the derivative")
+    if _has_facet_normal(eq.lhs) || _has_facet_normal(eq.rhs)
+        _check_literal_data((eq.lhs, eq.rhs), "$eq on $(_where(loc))")
+        if loc isa BoxFace
+            lo, hi = ctx.intervals[loc.iv]
+            values = face_normal(loc, ctx.sivs)
+            face_rules = Dict{Any, Any}(loc.iv => loc.side === :lo ? lo : hi)
+            for term in _normal_terms!(_normal_terms!(Any[], eq.lhs), eq.rhs)
+                face_rules[unwrap(term)] = values[_normal_component(term)]
+            end
+            _check_sides_finite(ctx.v, (eq.lhs, eq.rhs), face_rules, "$eq on $(_where(loc))")
+        else
+            # checked as written: a parameter may have the name of a slot
+            n = normal(loc.piece)
+            any(side -> _divides_by_normal(side, n, Any[ctx.sivs; ctx.t; _trace_calls(ctx, side)]), (eq.lhs, eq.rhs)) &&
+                error("the condition $eq on $(_where(loc)) divides by an expression of the facet normal that can vanish on a facet")
+        end
+        restricted = restrict_to_face(Num(B), face, ctx, slots)
+        residual = Symbolics.simplify(Symbolics.expand(restricted))
+        _check_normal_has_derivative(true, _depends(residual, slots.G), _iszero(residual) && _depends(Symbolics.simplify(Symbolics.expand(Num(B))), slots.G), "$eq on $(_where(loc))")
+    end
     return Num(B)
 end
 
@@ -207,6 +272,126 @@ function _numerically_proportional(aB, aΦ; rtol = 1.0e-8, nsamples = 8, maxatte
         accepted == nsamples && return true
     end
     return accepted > 0
+end
+
+# The state, gradient and coordinate slots are real, so their even powers are nonnegative.
+_real_slots(slots) = Any[slots.U; slots.G; slots.X; slots.T]
+
+# Does `ex` divide by an expression with a normal component that is not provably nonvanishing on the
+# unit sphere?
+function _divides_by_normal(ex, N, R = ())
+    ex = unwrap(ex)
+    iscall(ex) || return false
+    op, args = operation(ex), arguments(ex)
+    risky(den) = any(m -> _depends(den, [m]), N) && !_nonvanishing_in_normal(den, N, R)
+    op === (/) && risky(args[2]) && return true
+    if op === (^)
+        e = unwrap_const(unwrap(args[2]))
+        e isa Real && e < 0 && risky(args[1]) && return true
+    end
+    return any(a -> _divides_by_normal(a, N, R), args)
+end
+
+# A lower bound of `λ` over every real unit normal `N`, or `nothing` if none is proven. Numbers, sums, and
+# products and powers of terms with a nonnegative bound are bounded structurally; an even power of a real
+# polynomial in the normal components is at least 0, as is `abs` of one; `exp` of a real is positive and `exp(log(a))` is `a` for a positive `a`, so the proof does not depend on the simplifier; and a sum `c + Σ wᵢ Nᵢ²` with signed weights (zero for a missing component) is at least `c + minᵢ wᵢ` on the unit
+# sphere, as `Σ Nᵢ² = 1`.
+function _normal_lower_bound(λ, N, R = ())
+    isnormal(t) = any(m -> isequal(t, unwrap(m)), N)
+    function realpoly(t)
+        t = unwrap(t)
+        (isnormal(t) || any(m -> isequal(t, unwrap(m)), R)) && return true
+        c = unwrap_const(t)
+        c isa Real && return true
+        iscall(t) || return false
+        op = operation(t)
+        op === abs && return realpoly(arguments(t)[1])
+        return op === (+) || op === (*) ? all(realpoly, arguments(t)) :
+            op === (^) && unwrap_const(unwrap(arguments(t)[2])) isa Integer && realpoly(arguments(t)[1])
+    end
+    square(a) = (a = unwrap(a); iscall(a) && operation(a) === (^) && isnormal(unwrap(arguments(a)[1])) && isequal(unwrap_const(unwrap(arguments(a)[2])), 2) ? unwrap(arguments(a)[1]) : nothing)
+    # (weight, component) of `c * N[d]^2` with a positive number `c`
+    function weighted_square(a)
+        a = unwrap(a)
+        sq = square(a)
+        sq === nothing || return (1, sq)
+        iscall(a) && operation(a) === (*) && length(arguments(a)) == 2 || return nothing
+        w, rest = arguments(a)
+        c = unwrap_const(unwrap(w))
+        sq = square(rest)
+        return c isa Real && sq !== nothing ? (c, sq) : nothing
+    end
+    function bound(t)
+        t = unwrap(t)
+        c = unwrap_const(t)
+        # exact arithmetic: machine integers could wrap around into a false positive bound
+        c isa Real && return c isa Integer ? BigInt(c) : c isa Rational ? Rational{BigInt}(c) : c
+        iscall(t) || return nothing
+        op = operation(t)
+        args = arguments(t)
+        if op === (+)
+            squares = filter(!isnothing, weighted_square.(args))
+            weights = [sum(w for (w, sq) in squares if isequal(sq, unwrap(m)); init = 0) for m in N]
+            rest = [a for a in args if weighted_square(a) === nothing]
+            bounds = bound.(rest)
+            any(isnothing, bounds) && return nothing
+            return sum(bounds; init = 0) + minimum(weights)
+        elseif op === (*)
+            bounds = bound.(args)
+            (any(isnothing, bounds) || any(<(0), bounds)) && return nothing
+            return prod(bounds)
+        elseif op === (^)
+            base, power = args
+            e = unwrap_const(unwrap(power))
+            e isa Integer && e > 0 || return nothing
+            e == 2 && length(N) == 1 && isnormal(unwrap(base)) && return 1
+            sb = bound(base)
+            sb !== nothing && sb >= 0 && return sb^e
+            return iseven(e) && realpoly(base) ? 0 : nothing
+        elseif op === abs
+            return realpoly(args[1]) ? 0 : nothing
+        elseif op === exp
+            # exp of a real is positive but has no positive lower bound over the sphere, so its bound is 0
+            # (`_nonvanishing_in_normal` knows it is nonzero); exp(log(a)) is a for a positive a
+            inner = unwrap(args[1])
+            if iscall(inner) && operation(inner) === log
+                b = bound(arguments(inner)[1])
+                b !== nothing && b > 0 && return b
+            end
+            return realpoly(inner) ? 0 : nothing
+        end
+        return nothing
+    end
+    return bound(λ)
+end
+
+_positive_in_normal(λ, N, R = ()) = (b = _normal_lower_bound(λ, N, R); b !== nothing && b > 0)
+
+# Is `λ` provably nonzero for every real unit normal? Either sign of a positive lower bound, or a product,
+# quotient or integer power of provably nonzero factors.
+function _nonvanishing_in_normal(λ, N, R = ())
+    λ = unwrap(λ)
+    c = unwrap_const(λ)
+    c isa Real && return c != 0
+    (_positive_in_normal(λ, N, R) || _positive_in_normal(-λ, N, R)) && return true
+    iscall(λ) || return false
+    op, args = operation(λ), arguments(λ)
+    op === exp && !isnothing(_normal_lower_bound(λ, N, R)) && return true
+    (op === (*) || op === (/)) && return all(a -> _nonvanishing_in_normal(a, N, R), args)
+    op === (^) && unwrap_const(unwrap(args[2])) isa Integer && return _nonvanishing_in_normal(args[1], N, R)
+    return false
+end
+
+# A condition written with the facet normal may multiply its normal derivative by an expression of the
+# normal, which can vanish on a whole facet: there `n[1] * NormalDerivative(Γ)(u) ~ 0` is not the conormal
+# condition it matched symbolically. The scale of `B` over the matched flux `Φ` must be provably nonzero.
+function _check_normal_scale(Φ, B, slots, label)
+    aΦ, aB = _gradcoefs(Φ, slots), _gradcoefs(B, slots)
+    i = findfirst(!_iszero, aΦ)
+    λ = Symbolics.simplify(Symbolics.simplify_fractions(aB[i] / aΦ[i]))
+    _depends(λ, slots.N) && !_nonvanishing_in_normal(λ, slots.N, _real_slots(slots)) &&
+        error("boundary condition $label is not a conormal condition: it multiplies the conormal flux by $λ, which can vanish on a facet")
+    return nothing
 end
 
 """
@@ -469,6 +654,8 @@ function boundary_conditions(
             error("the condition $label reduces to a nonzero constant on the face and cannot be imposed")
         elseif _depends(B, slots.G)
             e, Φ = _route_on_face(B, flux, faceflux, _where(loc), n, slots, label)
+            loc isa Piece && (_has_facet_normal(eq.lhs) || _has_facet_normal(eq.rhs)) &&
+                _check_normal_scale(_conormal_flux(faceflux[e], n), B, slots, label)
             NaturalBC{K}(key, e, Φ)
         else
             f, g = essential_condition(B, slots; field, label)
