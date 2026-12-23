@@ -22,8 +22,8 @@ inspect the symbolic variables without selecting a discretization.
   declares it. A tuple pairing `(x, y) ∈ Ω` is entered once for each of its variables.
 - `spatial_axes`: The spatial independent variables in the order the domain list declares
   them, which is the axis order of the spatial box (see [`spatial_domain`](@ref)).
-- `declared_calls`: Dictionary mapping each dependent variable operation to its call with the
-  arguments in `args`, which [`depvar`](@ref) returns. `update_varmap!` keeps the two together.
+- `declared_calls`: Cache of the calls of the dependent variable operations on the arguments in
+  `args`. [`depvar`](@ref) returns one only if it still matches, and builds the call otherwise.
 
 # Constructors
 - `VariableMap(pdesys)`: Build a map without a discretization.
@@ -60,12 +60,12 @@ function VariableMap(
     )
     return VariableMap(
         ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars, domains, spatial_axes,
-        Dict{Any, Any}(op => op(xs...) for (op, xs) in args)
+        Dict{Any, Any}()
     )
 end
 
-# The call of `u`'s operation on its arguments, which `depvar` returns. A call carries the metadata
-# of its operation, so when `u` does too it is that call and needs no rebuilding.
+# The call of `u`'s operation on its arguments, as `depvar` would build it. A call carries the
+# metadata of its operation, so when `u` does too it is that call and needs no rebuilding.
 function _depvar_call(u)
     op = operation(u)
     metadata(u) === metadata(op) && return u
@@ -305,7 +305,16 @@ all_ivs(u, v::VariableMap) = v.args[operation(u)]
 
 Reconstruct dependent variable `u` with the argument ordering stored in `v`.
 """
-depvar(u, v::VariableMap) = v.declared_calls[operation(u)]
+function depvar(u, v::VariableMap)
+    op = operation(u)
+    args = v.args[op]
+    call = get(v.declared_calls, op, nothing)
+    # `args` is shared and writable, and `op` may carry metadata the cached call's operation lacks
+    call !== nothing && operation(call) === op && _identical(arguments(call), args) && return call
+    return op(args...)
+end
+
+_identical(a, b) = length(a) == length(b) && all(splat(===), zip(a, b))
 
 """
     depvars(v::VariableMap)

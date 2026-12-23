@@ -93,6 +93,23 @@ struct CallNote end
     own = SymbolicUtils.setmetadata(Symbolics.unwrap(w(t, y, x)), CallNote, "own")
     PDEBase.update_varmap!(v, own)
     @test !SymbolicUtils.hasmetadata(depvar(w(t, y, x), v), CallNote)
+
+    # Metadata on the queried operation is kept
+    op = SymbolicUtils.setmetadata(operation(v.ū[1]), CallNote, "own")
+    annotated = depvar(op(Symbolics.unwrap(t), 0, Symbolics.unwrap(y)), v)
+    @test SymbolicUtils.hasmetadata(operation(annotated), CallNote)
+    @test SymbolicUtils.hasmetadata(annotated, CallNote)
+
+    # Maps built from the same fields share `args`, so a change through one is seen by the other
+    shared = VariableMap(
+        v.ū, v.x̄, v.ps, v.time, v.intervals, v.args, v.depvar_ops, v.x2i, v.i2x,
+        v.replaced_vars, v.domains, v.spatial_axes
+    )
+    @variables z(..)
+    PDEBase.update_varmap!(v, Symbolics.unwrap(z(t, x)))
+    @test isequal(depvar(z(t, 0), shared), z(t, x))
+    PDEBase.update_varmap!(shared, Symbolics.unwrap(u(t, y, x)))
+    @test isequal(depvar(u(t, x, y), v), u(t, y, x))
 end
 
 struct MockDiscretization <: PDEBase.AbstractEquationSystemDiscretization
