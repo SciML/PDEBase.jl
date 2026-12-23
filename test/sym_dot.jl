@@ -45,7 +45,8 @@ end
     n = 9
     weights = ones(n)
     inputs = (
-        "SafeReal" => (weights, fill(z, n)),
+        "SafeReal" => (weights, [sym(SymbolicUtils.SafeReal, Symbol(:z, i)) for i in 1:n]),
+        "repeated SafeReal" => (weights, fill(z, n)),
         "TreeReal" => (weights, fill(x, n)),
         "SymReal and TreeReal" => (weights, [fill(y, n - 1); x]),
         "SymReal and SafeReal" => (weights, [fill(y, n - 1); z]),
@@ -55,6 +56,8 @@ end
     @testset "$label" for (label, (a, b)) in inputs
         @test isequal(outcome(() -> sym_dot(a, b)), outcome(() -> pairwise(a, b)))
     end
+    # nine distinct variables are added at once
+    @test PDEBase._unmergeable(inputs[1][2]...)
 end
 
 # only distinct variables with floating-point weights of one type are added at once
@@ -72,6 +75,14 @@ end
         "offset weights" => (view(ones(11), Base.IdentityUnitRange(2:10)), distinct),
         "offset weights, repeated variable" => (view(ones(11), Base.IdentityUnitRange(2:10)), same),
         "offset variables" => (ones(9), view([distinct; distinct], Base.IdentityUnitRange(2:10))),
+        "more weights than variables" => (ones(10), distinct),
+        "more variables than weights" => (ones(9), [distinct; unwrap(x)]),
+        "shorter view of weights" => (view(ones(11), Base.IdentityUnitRange(1:9)), [distinct; unwrap(x)]),
+        "view of weights" => (view(ones(11), Base.IdentityUnitRange(1:9)), distinct),
+        "narrow symtype after a zero weight" => (
+            [0.0; ones(8)],
+            [SymbolicUtils.Sym{SymbolicUtils.SymReal}(Symbol(:i, i); type = Int8) for i in 1:9],
+        ),
     )
     @testset "$label" for (label, (a, b)) in inputs
         @test isequal(outcome(() -> sym_dot(a, b)), outcome(() -> pairwise(a, b)))

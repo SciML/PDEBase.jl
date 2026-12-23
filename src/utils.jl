@@ -96,22 +96,21 @@ end
 
 # Adding symbolic terms one at a time rebuilds the sum at every step, which is quadratic in the
 # number of terms, as for a row of a dense spectral differentiation matrix. Adding them all at
-# once orders the arithmetic differently, so it is only done when no two products can merge:
-# floating-point weights of one type, times distinct variables.
+# once orders the arithmetic differently, so it is only done when no two products can merge and
+# there is no type to promote: floating-point weights of one type, times distinct `Real` variables.
 _unmergeable(a, b) = false
 function _unmergeable(
         a::AbstractVector{T}, b::Union{AbstractVector{SymRealTerm}, AbstractVector{SafeRealTerm}},
     ) where {T <: AbstractFloat}
-    isconcretetype(T) && !Base.has_offset_axes(a, b) || return false
-    n = min(length(a), length(b))
-    n > 8 && all(i -> _isvariable(b[i]), 1:n) || return false
-    seen = sizehint!(Set{eltype(b)}(), n)
-    return all(i -> !(b[i] in seen) && (push!(seen, b[i]); true), 1:n)
+    isconcretetype(T) && axes(a) == axes(b) && !Base.has_offset_axes(b) || return false
+    length(b) > 8 && all(_isvariable, b) || return false
+    seen = sizehint!(Set{eltype(b)}(), length(b))
+    return all(x -> !(x in seen) && (push!(seen, x); true), b)
 end
 
-# a real variable, or one called or indexed, as in `u(t)` and `u[1]`
+# a variable, or one called or indexed, as in `u(t)` and `u[1]`
 function _isvariable(x)
-    SymbolicUtils.symtype(x) <: Real || return false
+    SymbolicUtils.symtype(x) === Real || return false
     SymbolicUtils.issym(x) && return true
     SymbolicUtils.isterm(x) || return false
     op = SymbolicUtils.operation(x)
@@ -120,7 +119,7 @@ end
 
 # `add_worker` is what `+(terms...)` calls, without compiling a method for each length of `terms`
 function _long_sym_dot(a, b)
-    terms = [a_ * b_ for (a_, b_) in zip(a, b)]
+    terms = [a[i] * b[i] for i in eachindex(b)]
     return SymbolicUtils.add_worker(SymbolicUtils.vartype(eltype(b)), terms)
 end
 
