@@ -200,8 +200,19 @@ rect_domains = [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)]
             )
         end
         domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+        # `split_terms` leaves the argument of `sin` whole, so this term matches many rules.
+        nested = sin(Dx(fields[1](t, 0, y)) + sum(f(t, 0, y) for f in fields))
+        push!(bcs, nested ~ 0)
         @named many = PDESystem(eqs, bcs, domains, [t, x, y], U)
         check_equivalence(many, t)
+
+        bcs, v, orders = prepare(many, BoxBCDiscretization(t))
+        rules = flatten_vardict(first(PDEBase.generate_boundary_matching_rules(v, orders)))
+        term = unwrap(nested)
+        @test any(isequal(term), PDEBase.split_terms(bcs[end]))
+        expected = [Tuple(r.second) for r in rules if PDEBase.subsmatch(term, r)]
+        @test length(expected) > n
+        @test isequal(PDEBase._face_matcher(v, orders)(term, :lo), expected)
     end
 
     @testset "complex boundary conditions" begin
