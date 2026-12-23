@@ -64,22 +64,16 @@ function VariableMap(
     )
 end
 
-# The call of `u`'s operation on its arguments, as `depvar` would build it, or `nothing` where
-# building it could run user code or throw, which `depvar` then does when asked. Calling a
-# symbolic operation gives the call its metadata, shape and declared return type, so a `u` that
-# has all three is that call and needs no rebuilding.
-function _depvar_call(u)
-    u = safe_unwrap(u)
-    op = operation(u)
-    op isa typeof(u) || return nothing
-    F = SymbolicUtils.symtype(op)
-    F <: SymbolicUtils.FnType || return nothing
-    args = arguments(u)
-    signature = F.parameters[1]
-    signature === Tuple || Tuple{map(SymbolicUtils.symtype, args)...} <: signature || return nothing
-    metadata(u) === metadata(op) && SymbolicUtils.shape(u) == SymbolicUtils.shape(op) &&
-        SymbolicUtils.symtype(u) === SymbolicUtils.fntype_ret_type(F) && return u
-    return op(args...)
+# What `depvar` builds for `op`, or `nothing` if `op` is not symbolic or calling it throws, so that
+# constructing a map never runs user code and fails only where it did without the cache.
+function _depvar_call(op, args)
+    op isa SymbolicUtils.BasicSymbolic || return nothing
+    try
+        return op(args...)
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
 end
 
 function VariableMap(ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars)
@@ -209,7 +203,7 @@ function VariableMap(pdesys, disc; replaced_vars = Dict())
     end
     nspace = length(x̄)
     args = [operation(u) => arguments(u) for u in ū]
-    declared_calls = Dict{Any, Any}(operation(u) => _depvar_call(u) for u in ū)
+    declared_calls = Dict{Any, Any}(op => _depvar_call(op, a) for (op, a) in args)
     x̄2dim = [x̄[i] => i for i in 1:nspace]
     dim2x̄ = [i => x̄[i] for i in 1:nspace]
     return VariableMap(
@@ -285,7 +279,8 @@ end
 function update_varmap!(v, newdv)
     push!(v.ū, newdv)
     merge!(v.args, Dict(operation(newdv) => arguments(newdv)))
-    v.declared_calls[operation(newdv)] = _depvar_call(newdv)
+    op = operation(newdv)
+    v.declared_calls[op] = _depvar_call(op, v.args[op])
     return push!(v.depvar_ops, operation(safe_unwrap(newdv)))
 end
 

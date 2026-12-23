@@ -115,45 +115,38 @@ depvar_allocations(call, v) = @allocated PDEBase.depvar(call, v)
     @test isequal(depvar(u(t, x, y), v), u(t, y, x))
 end
 
-@testset "depvar ignores an equation's call of another type or shape" begin
+# A map with no variables yet, to register them with `update_varmap!`
+empty_map(t, x) = VariableMap(
+    Any[], Any[x], Any[], t, Dict(), Dict{Any, Any}(), Any[], Dict(), Dict(), Dict()
+)
+
+SymbolicUtils.@syms array_field(x::Real)[1:2]::Real
+
+@testset "depvar of an ArrayOp declaration is the call" begin
     @parameters t x
-    @variables u(..)
-    declared = Symbolics.unwrap(u(t, x))
-    op = operation(declared)
-    args = SymbolicUtils.arguments(declared)
-    term(type, shape) = SymbolicUtils.Term{SymbolicUtils.SymReal}(
-        op, args; type, shape, metadata = SymbolicUtils.metadata(op)
+    X = Symbolics.unwrap(x)
+    SymbolicUtils.@syms i::Int
+    arrayop = SymbolicUtils.ArrayOp{SymbolicUtils.SymReal}(
+        [i], X, +, array_field(X), Dict(i => 1:2)
     )
-    for other in (
-            term(Float64, SymbolicUtils.shape(declared)),
-            term(Real, SymbolicUtils.ShapeVecT((1:2,))),
-        )
-        pdesys = PDESystem(
-            [Differential(t)(Num(other)) ~ 0],
-            [u(0, x) ~ 0],
-            [t ∈ (0, 1), x ∈ (0, 1)],
-            [t, x],
-            [u(t, x)];
-            name = :pdebase_depvar_type_test
-        )
-        v = VariableMap(pdesys)
-        @test v.ū[1] === other
-        rebuilt = op(v.args[op]...)
-        call = PDEBase.depvar(Symbolics.unwrap(u(0, x)), v)
-        @test isequal(call, rebuilt)
-        @test SymbolicUtils.symtype(call) === SymbolicUtils.symtype(rebuilt)
-        @test SymbolicUtils.shape(call) == SymbolicUtils.shape(rebuilt)
-        @test SymbolicUtils.metadata(call) === SymbolicUtils.metadata(rebuilt)
-    end
+    v = empty_map(t, x)
+    PDEBase.update_varmap!(v, arrayop)
+    call = PDEBase.depvar(arrayop, v)
+    @test SymbolicUtils.isterm(call)
+    @test isequal(call, operation(arrayop)(SymbolicUtils.arguments(arrayop)...))
 end
 
 opaque_field(t::Float64, x::Float64) = t + x
 
-# An operation that is no symbol, and one whose signature the arguments do not match
+# An operation that is no symbol, one whose signature the arguments do not match, and one whose
+# union return type cannot be called at all
 SymbolicUtils.@syms typed_field(::Int, ::Int)::Real
+SymbolicUtils.@syms union_field(::Real, ::Real)::Union{Int, Float64}
 
 @testset "VariableMap does not call the operation $op" for (op, error) in
-    ((opaque_field, MethodError), (typed_field, ErrorException))
+    (
+        (opaque_field, MethodError), (typed_field, ErrorException), (union_field, MethodError),
+    )
     @parameters t x
     dv = SymbolicUtils.Term{SymbolicUtils.SymReal}(
         op, [Symbolics.unwrap(t), Symbolics.unwrap(x)]; type = Real,
@@ -171,12 +164,11 @@ SymbolicUtils.@syms typed_field(::Int, ::Int)::Real
     @test v.ū[1] === dv
     @test_throws error PDEBase.depvar(dv, v)
 
-    # A map with no variables yet, so that only `update_varmap!` sees the call
-    w = VariableMap(
-        Any[], Any[x], Any[], t, Dict(), Dict{Any, Any}(), Any[], Dict(), Dict(), Dict()
-    )
+    # Only `update_varmap!` sees the call
+    w = empty_map(t, x)
     PDEBase.update_varmap!(w, dv)
     @test only(w.ū) === dv
+    @test only(w.depvar_ops) === op
     @test_throws error PDEBase.depvar(dv, w)
 end
 
