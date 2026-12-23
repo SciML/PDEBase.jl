@@ -108,9 +108,9 @@ function _unmergeable(
     ) where {T <: AbstractFloat}
     isconcretetype(T) && axes(a) == axes(b) && !Base.has_offset_axes(b) || return false
     length(b) > 8 || return false
-    # a repeat among the first terms is found by comparison, before a set is allocated
+    # an early repeat is usually the same object, and is found before a set is allocated
     for i in 1:8
-        _isvariable(b[i]) && !any(j -> isequal(b[j], b[i]), 1:(i - 1)) || return false
+        _isvariable(b[i]) && !any(j -> b[j] === b[i], 1:(i - 1)) || return false
     end
     seen = sizehint!(Set{eltype(b)}(), length(b))
     for x in b
