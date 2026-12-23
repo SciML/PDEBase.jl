@@ -60,6 +60,9 @@ end
 
 struct CallNote end
 
+# A function barrier, so that only the lookup is measured
+depvar_allocations(call, v) = @allocated PDEBase.depvar(call, v)
+
 @testset "depvar returns the declared call" begin
     @parameters t x y
     @variables u(..) w(..)
@@ -110,6 +113,55 @@ struct CallNote end
     @test isequal(depvar(z(t, 0), shared), z(t, x))
     PDEBase.update_varmap!(shared, Symbolics.unwrap(u(t, y, x)))
     @test isequal(depvar(u(t, x, y), v), u(t, y, x))
+end
+
+@testset "depvar ignores an equation's call of another type or shape" begin
+    @parameters t x
+    @variables u(..)
+    declared = Symbolics.unwrap(u(t, x))
+    op = operation(declared)
+    args = SymbolicUtils.arguments(declared)
+    term(type, shape) = SymbolicUtils.Term{SymbolicUtils.SymReal}(
+        op, args; type, shape, metadata = SymbolicUtils.metadata(op)
+    )
+    for other in (
+            term(Float64, SymbolicUtils.shape(declared)),
+            term(Real, SymbolicUtils.ShapeVecT((1:2,))),
+        )
+        pdesys = PDESystem(
+            [Differential(t)(Num(other)) ~ 0],
+            [u(0, x) ~ 0],
+            [t ∈ (0, 1), x ∈ (0, 1)],
+            [t, x],
+            [u(t, x)];
+            name = :pdebase_depvar_type_test
+        )
+        v = VariableMap(pdesys)
+        @test v.ū[1] === other
+        rebuilt = op(v.args[op]...)
+        call = PDEBase.depvar(Symbolics.unwrap(u(0, x)), v)
+        @test isequal(call, rebuilt)
+        @test SymbolicUtils.symtype(call) === SymbolicUtils.symtype(rebuilt)
+        @test SymbolicUtils.shape(call) == SymbolicUtils.shape(rebuilt)
+        @test SymbolicUtils.metadata(call) === SymbolicUtils.metadata(rebuilt)
+    end
+end
+
+@testset "depvar does not allocate on a declared call" begin
+    @parameters t x
+    @variables u(..)
+    pdesys = PDESystem(
+        [Differential(t)(u(t, x)) ~ u(t, x)],
+        [u(0, x) ~ 0],
+        [t ∈ (0, 1), x ∈ (0, 1)],
+        [t, x],
+        [u(t, x)];
+        name = :pdebase_depvar_allocation_test
+    )
+    v = VariableMap(pdesys)
+    boundary = Symbolics.unwrap(u(t, 0))
+    depvar_allocations(boundary, v)
+    @test depvar_allocations(boundary, v) == 0
 end
 
 struct MockDiscretization <: PDEBase.AbstractEquationSystemDiscretization

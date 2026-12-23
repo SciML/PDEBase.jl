@@ -64,12 +64,17 @@ function VariableMap(
     )
 end
 
-# The call of `u`'s operation on its arguments, as `depvar` would build it. A call carries the
-# metadata of its operation, so when `u` does too it is that call and needs no rebuilding.
+# The call of `u`'s operation on its arguments, as `depvar` would build it. Calling a symbolic
+# operation gives the call its metadata, shape and declared return type, so a `u` that has all
+# three is that call and needs no rebuilding.
 function _depvar_call(u)
     op = operation(u)
-    metadata(u) === metadata(op) && return u
-    return op(arguments(u)...)
+    args = arguments(u)
+    op isa SymbolicUtils.BasicSymbolic && metadata(u) === metadata(op) &&
+        SymbolicUtils.shape(u) == SymbolicUtils.shape(op) &&
+        SymbolicUtils.symtype(u) === SymbolicUtils.promote_symtype(op, map(SymbolicUtils.symtype, args)...) &&
+        return u
+    return op(args...)
 end
 
 function VariableMap(ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars)
