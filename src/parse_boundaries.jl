@@ -548,7 +548,9 @@ four-argument form dispatches on the discretization family:
 
   - `AbstractEquationSystemDiscretization` (the default): matches each condition by
     substituting interval endpoints. The key is the independent variable whose endpoint the
-    condition is on, and initial conditions are under the time variable.
+    condition is on, and initial conditions are under the time variable. A condition with
+    several dependent variables is under the one whose derivative it holds, or else whose
+    value, on its left side first. A coefficient does not count: `k(T) * Dx(u) ~ q` is under `u`.
   - `AbstractBoxDiscretization`: the same keys and boundary objects as the default, found by
     classifying each call of a dependent variable with [`classify_call`](@ref) and
     [`location`](@ref PDEBase.location). An endpoint within the tolerance of
@@ -625,6 +627,7 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
     u_ = u__ = x_ = x__ = nothing
     isinterface = false
     interface_orders = []
+    lower = []
     # Cached because a coupled condition asks for a term's upper matches once per lower match
     upper_matches = Dict{Any, Any}()
     matches_hi(term) = get!(() -> matches(term, :hi), upper_matches, term)
@@ -634,10 +637,7 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
         # but I assume that this will always be the case where there are higher order interfaces.
         # Get the matched variables from the rule
         u_, x_, order = m
-        # Mark the boundary
-        if boundary === nothing
-            boundary = LowerBoundary(u_, t, x_, order, bc, v)
-        end
+        push!(lower, (term, m))
         # do it again for the upper end to check for periodic, but only check the current depvar and indvar
         push!(interface_orders, order)
         for term_ in setdiff(terms, [term]), m_ in matches_hi(term_)
@@ -662,13 +662,16 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
                 u__, u_, x__, x_, t, maximum(interface_orders), bc, v
             )
         end
-    end
-    # repeat for upper boundary
-    if boundary === nothing
-        for term in terms, m in matches(term, :hi)
-            u_, x_, order = m
+    elseif !isempty(lower)
+        # Mark the boundary
+        u_, x_, order = _own_match(lower, bc, v)
+        boundary = LowerBoundary(u_, t, x_, order, bc, v)
+    else
+        # repeat for upper boundary
+        upper = [(term, m) for term in terms for m in matches_hi(term)]
+        if !isempty(upper)
+            u_, x_, order = _own_match(upper, bc, v)
             boundary = UpperBoundary(u_, t, x_, order, bc, v)
-            break
         end
     end
     @assert boundary !== nothing "Boundary condition $bc is not on a boundary of the domain, or is not a valid boundary condition"
@@ -679,6 +682,22 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
         push!(boundarymap[operation(boundary.u)][boundary.x], boundary)
     end
     return boundarymap
+end
+
+# The first match in `found`, a list of `(term, match)`, for the variable that the condition `bc` is
+# for. On the first side with a match, a derivative names that variable, or else a value, but not a
+# coefficient: `k(T) * Dx(u) ~ q` and `Dx(u) + h * (u - T) ~ 0` are conditions for `u`, in whatever
+# order Symbolics keeps the terms.
+function _own_match(found, bc, v::VariableMap)
+    allequal(first(m) for (_, m) in found) && return last(first(found))
+    lhs = _split_terms(first(_get_lhs_rhs(bc)))
+    function rank((term, _))
+        op = iscall(term) ? operation(term) : nothing
+        kind = op isa Union{Differential, NormalDerivative} ? 1 : haskey(v.args, op) ? 2 : 3
+        return (!any(isequal(term), lhs), kind)
+    end
+    u = first(last(argmin(rank, found)))
+    return last(found[findfirst(((_, m),) -> isequal(first(m), u), found)])
 end
 
 # The classifier's counterpart of the rules of `generate_boundary_matching_rules`, with the

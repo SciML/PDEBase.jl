@@ -194,7 +194,7 @@ rect_domains = [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)]
             f, g = fields[i], fields[mod1(i + 1, n)]
             append!(
                 bcs, [
-                    f(0, x, y) ~ 0, Dx(f(t, 0, y)) + f(t, 0, y) + g(t, 0, y) ~ 0, f(t, 1, y) ~ g(t, 1, y),
+                    f(0, x, y) ~ 0, Dx(f(t, 0, y)) + f(t, 0, y) ~ -g(t, 0, y), f(t, 1, y) ~ g(t, 1, y),
                     Dt(f(t, x, 0)) ~ Dy(g(t, x, 0)), f(t, x, 1) ~ f(t, x, 0),
                 ]
             )
@@ -223,6 +223,30 @@ rect_domains = [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)]
             [t ∈ (0, 1), x ∈ (0, 1)], [t, x], [ψ(t, x), χ(t, x)]; name = :complex_pair
         )
         check_equivalence(complex_pair, t)
+    end
+end
+
+@testset "a condition with two variables goes to the right one, whatever their names" begin
+    # each is for `f`; `g` has a condition of its own
+    conditions = (
+        (f, g) -> (1 + g(t, 1)^2) * Dx(f(t, 1)) ~ 0,
+        (f, g) -> g(t, 1) * Dx(f(t, 1)) ~ 0,
+        (f, g) -> Dx(f(t, 1)) + g(t, 1)^2 * f(t, 1) ~ 0,
+        (f, g) -> Dx(f(t, 1)) + 2(f(t, 1) - g(t, 1)) ~ 0,
+        (f, g) -> Dx(f(t, 1)) ~ 2(g(t, 1) - f(t, 1)),
+    )
+    for names in ((:u, :T), (:T, :u), (:a, :b), (:b, :a)), condition in conditions
+        f, g = (Symbolics.variable(name; T = Symbolics.FnType{Tuple, Real, Nothing}) for name in names)
+        pdesys = PDESystem(
+            [Dt(f(t, x)) ~ Dxx(f(t, x)), Dt(g(t, x)) ~ Dxx(g(t, x))],
+            [f(0, x) ~ 0, g(0, x) ~ 0, f(t, 0) ~ 0, g(t, 0) ~ 0, condition(f, g), Dx(g(t, 1)) ~ 0],
+            [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)], [t, x], [f(t, x), g(t, x)]; name = :pair
+        )
+        bcs, v, orders = prepare(pdesys, BoxBCDiscretization(t))
+        for boundarymap in (parse_bcs(bcs, v, orders), parse_bcs(bcs, v, orders, BoxBCDiscretization(t)))
+            closed = [length(boundarymap[operation(unwrap(h(t, x)))][unwrap(x)]) for h in (f, g)]
+            @test closed == [2, 2]
+        end
     end
 end
 
