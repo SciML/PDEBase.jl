@@ -93,6 +93,14 @@ differentiable_in(c, x) = is_smooth(c, x) && !is_piecewise(derivative_in(c, x), 
 "Continuous enough to be differentiated a.e.: free of [`DISCONTINUOUS_FUNCTIONS`](@ref)."
 continuous_in(c, x) = is_smooth(c, x, DISCONTINUOUS_FUNCTIONS) && !has_nan(derivative_in(c, x))
 
+"Does `c`, as a function of `x`, contain a jump from [`DISCONTINUOUS_FUNCTIONS`](@ref)?"
+function has_jump(c, x)
+    depends_on(c, x) || return false
+    iscall(c) || return false
+    any(f -> operation(c) === f, DISCONTINUOUS_FUNCTIONS) && return true
+    return any(a -> has_jump(a, x), arguments(c))
+end
+
 """
     check_expandable(ex, sivs, depvars = ())
 

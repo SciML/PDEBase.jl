@@ -111,6 +111,28 @@ function _leftovers!(found, ex, slotset, derivatives)
 end
 
 """
+Expand derivatives of `ex`, leaving a spatial derivative unevaluated when its argument
+jumps in that variable. Expanding such a jump would drop the interface delta.
+"""
+function expand_strong_derivatives(ex, sivs)
+    ex = unwrap(ex)
+    sivs = unwrap.(sivs)
+    iscall(ex) || return ex
+    op = operation(ex)
+    if op isa Differential
+        arg = expand_strong_derivatives(only(arguments(ex)), sivs)
+        kept = maketerm(typeof(ex), Differential(op.x, op.order), Any[arg], metadata(ex))
+        if any(s -> isequal(op.x, s), sivs) && has_jump(arg, op.x)
+            return kept
+        end
+        expanded = unwrap(Symbolics.expand_derivatives(wrap(kept)))
+        return isequal(expanded, kept) ? expanded : expand_strong_derivatives(expanded, sivs)
+    end
+    args = map(a -> expand_strong_derivatives(a, sivs), arguments(ex))
+    return maketerm(typeof(ex), op, args, metadata(ex))
+end
+
+"""
     slot_volume(ctx::SlotContext, ex, slots::StateSlots; derivatives = false) -> Num
 
 `ex` from a volume equation in slot form: derivatives are expanded, then interior fields become
@@ -118,11 +140,14 @@ end
 on any symbol left over, such as an unregistered coefficient. A derivative Symbolics cannot
 evaluate, such as that of a function registered without a derivative rule, is an error too,
 unless `derivatives = true`; it is then kept, in slot coordinates (`Differential(X₁)(a(X₁))`),
-and the result must pass [`check_evaluable`](@ref) before code generation. Only for volume
-equations: a boundary equation must not be derivative-expanded while it holds traces.
+and the result must pass [`check_evaluable`](@ref) before code generation. With
+`derivatives = true`, a spatial derivative whose argument jumps is likewise kept unevaluated,
+because expanding it would drop the interface term. Only for volume equations: a boundary
+equation must not be derivative-expanded while it holds traces.
 """
 function slot_volume(ctx::SlotContext, ex, slots::StateSlots; derivatives = false)
-    ex = unwrap(Symbolics.expand_derivatives(Symbolics.wrap(ex)))
+    ex = derivatives ? expand_strong_derivatives(ex, ctx.sivs) :
+        unwrap(Symbolics.expand_derivatives(Symbolics.wrap(ex)))
     out = _slot_interior(ctx, ex, slots)
     slotset = Set(unwrap.(vcat(slots.U, slots.G, slots.Ud, slots.H, slots.X, [slots.T], slots.P)))
     leftover = unique(_leftovers!(Any[], out, slotset, derivatives))
@@ -145,12 +170,15 @@ end
     check_evaluable(ex)
 
 Error if `ex` holds an unevaluated `Differential`, such as the derivative of a coefficient
-registered without a derivative rule; `build_function` would silently compile it to zero.
-Returns `nothing`. Call it on `StrongFormAnalysis.strong` before generating code from it.
+registered without a derivative rule, or of a jump; `build_function` would silently compile
+it to zero. Returns `nothing`. Call it on `StrongFormAnalysis.strong` before generating code
+from it.
 """
 function check_evaluable(ex)
     d = _first_derivative(unwrap(ex))
     d === nothing ||
-        error("unevaluated derivative $(Num(d)) in $(Num(ex)); register the derivative of the coefficient before generating code")
+        error(
+        "unevaluated derivative $(Num(d)) in $(Num(ex)); register the derivative of the coefficient, or do not evaluate a strong residual whose flux jumps, before generating code",
+    )
     return nothing
 end

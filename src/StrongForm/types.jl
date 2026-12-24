@@ -117,8 +117,10 @@ which essential condition wins where faces meet is the discretizer's choice.
 
 `mass`, `flux`, `remainder` and `conormal` never hold an unevaluated derivative. `strong` may:
 the strong residual of `∂ₓ(a(x)⋅∂ₓu)` with `a` registered without a derivative rule holds
-`Differential(X₁)(a(X₁))`. Consumers must call [`check_evaluable`](@ref) on it before
-`build_function`, which would compile such a derivative to zero.
+`Differential(X₁)(a(X₁))`, and a flux coefficient that jumps is likewise left under an
+unevaluated derivative so the interface term is not dropped. Consumers must call
+[`check_evaluable`](@ref) on it before `build_function`, which would compile such a
+derivative to zero.
 """
 struct StrongFormAnalysis{K}
     slots::StateSlots
