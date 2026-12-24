@@ -149,9 +149,12 @@ end
     @test same(only(an.flux[1]), -(1 + s.T * s.X[1]^2) * s.G[1])
     @test same(an.remainder[1], 2s.T * s.X[1] * s.G[1])
 
-    # ifelse coefficient in divergence form
+    # ifelse coefficient in divergence form: the flux may jump, and `strong` must not
+    # expand that jump into a classical derivative that drops the interface term.
     an, _ = @test_logs analysed([Dt(U1) ~ Dx(ifelse(x < 0.5, 1.0, 3.0) * Dx(U1))], [U1], [t, x]; t)
     @test same(only(an.flux[1]), -ifelse(an.slots.X[1] < 0.5, 1.0, 3.0) * an.slots.G[1])
+    @test check_evaluable(only(an.flux[1])) === nothing
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
 end
 
 @testset "Rejections" begin
