@@ -276,7 +276,10 @@ function subs_alleqs!(eqs, bcs, rules)
 end
 
 function subs_alleqs!(eqs, rules)
-    return map!(eq -> substitute(eq.lhs, rules) ~ substitute(eq.rhs, rules), eqs, eqs)
+    # `substitute` does not descend into the arguments of a `Differential`, so use
+    # `pde_substitute`, which needs the rules as a `Dict`.
+    dict = Dict(rules)
+    return map!(eq -> pde_substitute(eq.lhs, dict) ~ pde_substitute(eq.rhs, dict), eqs, eqs)
 end
 
 """
@@ -611,7 +614,7 @@ function ex2term(term, v)
     exdv = last(sort(symdvs, by = u -> length(arguments(u))))
     name = Symbol("⟦" * string(term) * "⟧")
     newop = Symbolics.variable(name; T = SymbolicUtils.symtype(operation(exdv)))
-    return newop(arguments(exdv)...)
+    return safe_unwrap(newop(arguments(exdv)...))
 end
 
 """
