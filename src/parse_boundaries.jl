@@ -490,8 +490,18 @@ end
 
 function generate_boundary_matching_rules(v, orders)
     # TODO: Check for bc equations of multiple variables
-    lowerboundary(x) = v.intervals[x][1]
-    upperboundary(x) = v.intervals[x][2]
+    function interval(x)
+        haskey(v.intervals, x) && return v.intervals[x]
+        throw(
+            ArgumentError(
+                "$(x) has no interval domain, so conditions cannot be matched at its endpoints; " *
+                    "for a MeshDomain, call parse_bcs(bcs, v, orders, disc) with an " *
+                    "AbstractMeshDiscretization"
+            )
+        )
+    end
+    lowerboundary(x) = interval(x)[1]
+    upperboundary(x) = interval(x)[2]
 
     # Rules to match boundary conditions on the lower boundaries
     lower = Dict(
@@ -615,6 +625,9 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
     u_ = u__ = x_ = x__ = nothing
     isinterface = false
     interface_orders = []
+    # Cached because a coupled condition asks for a term's upper matches once per lower match
+    upper_matches = Dict{Any, Any}()
+    matches_hi(term) = get!(() -> matches(term, :hi), upper_matches, term)
     for term in terms, m in matches(term, :lo)
         # Need to check the order, higher order should be discretized as a normal upper index
         # As zeroth order goes on the lower index. Needs a zeroth order interface to make sense,
@@ -627,7 +640,7 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
         end
         # do it again for the upper end to check for periodic, but only check the current depvar and indvar
         push!(interface_orders, order)
-        for term_ in setdiff(terms, [term]), m_ in matches(term_, :hi)
+        for term_ in setdiff(terms, [term]), m_ in matches_hi(term_)
             isinterface = true
             u__, x__, order__ = m_
             @assert ndims(u_, v) == ndims(u__, v) "Invalid Interface Boundary $bc: Dependent variables $(u_) and $(u__) have different numbers of dimensions."
@@ -676,22 +689,36 @@ end
 # it appears.
 function _face_matcher(v::VariableMap, orders)
     # Constructed as the rule dictionaries are, so that it iterates in their order.
-    keyorder = Dict([operation(u) => Dict([x => nothing for x in all_ivs(u, v)]) for u in v.ū])
-    candidates = [(op, x) for (op, xs) in keyorder for x in keys(xs)]
+    ranks = Dict([operation(u) => Dict([x => 0 for x in all_ivs(u, v)]) for u in v.ū])
+    candidates = [(op, x) for (op, xs) in ranks for x in keys(xs)]
+    # A call lies on one face, so it matches one candidate only: look that one up instead of
+    # testing every candidate, of which there are variables × coordinates.
+    for (i, (op, x)) in enumerate(candidates)
+        ranks[op][x] = i
+    end
     return function (term, side)
-        calls = _calls_with_parents!(Tuple{Any, Any}[], term, (), v)
+        hits = Tuple{Int, Any}[]
+        for (c, call) in _calls_with_parents!(Tuple{Any, Any}[], term, (), v)
+            face = _face_location(v, call)
+            face isa BoxFace && face.side === side || continue
+            i = get(ranks[operation(call)], face.iv, 0)
+            i == 0 || push!(hits, (i, c))
+        end
+        sort!(hits; by = first)
         found = []
-        for (op, x) in candidates
+        previous = 0
+        for (i, _) in hits
+            i == previous && continue
+            previous = i
+            op, x = candidates[i]
             face = BoxFace(x, side)
-            chains = [c for (c, call) in calls if isequal(operation(call), op) && isequal(_face_location(v, call), face)]
-            isempty(chains) && continue
             u = _face_call(v, op, x, v.intervals[x][side === :lo ? 1 : 2])
             for d in reverse(orders[x])
-                any(c -> _face_order(v, c, x, face) == d, chains) && push!(found, (u, x, d))
+                any(((j, c),) -> j == i && _face_order(v, c, x, face) == d, hits) && push!(found, (u, x, d))
             end
             if v.time !== nothing && x !== v.time
                 for d in reverse(orders[v.time])
-                    any(c -> !isempty(c) && isequal(first(c), Differential(v.time)), chains) && push!(found, (u, x, d))
+                    any(((j, c),) -> j == i && !isempty(c) && isequal(first(c), Differential(v.time)), hits) && push!(found, (u, x, d))
                 end
             end
             push!(found, (u, x, 0))

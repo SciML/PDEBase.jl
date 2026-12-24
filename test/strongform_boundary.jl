@@ -1,5 +1,5 @@
 using PDEBase, ModelingToolkit, Symbolics, Test
-using DomainSets: Interval
+using DomainSets: Interval, Rectangle, (..)
 using PDEBase: BoxFace
 using PDEBase.StrongForm: analyse, Weighted, StateSlots, SlotContext, EssentialBC, NaturalBC, PeriodicBC,
     match_flux, slot_condition, route_natural, essential_condition, periodic_condition,
@@ -462,4 +462,69 @@ end
     @test_throws "field 1 is paired with equations 1 and 2" pair_equations(
         [Ud[1], Ud[2]], s; pairing = Dict(2 => 1)
     )
+end
+
+@testset "facet normal on a box face is the numeric normal" begin
+    @parameters t x y k
+    @variables u(..)
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    rect = Rectangle(0.0 .. 1.0, 0.0 .. 2.0)
+    Γr, Γt = boundarypiece(rect, :right), boundarypiece(rect, :top)
+    heat = Dt(u(t, x, y)) ~ Dx(k * Dx(u(t, x, y))) + Dy(k * Dy(u(t, x, y)))
+    @named sys = PDESystem(
+        [heat], [u(0, x, y) ~ 0], [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [k]
+    )
+    v = VariableMap(sys, TimeDisc(t))
+    ctx, s = SlotContext(sys, v), StateSlots(1, 2, 1)
+    for (Γ, expected) in ((Γr, s.G[1]), (Γt, s.G[2]))
+        n = PDEBase.normal(Γ)
+        B = slot_condition(n[1] * Dx(u(t, Γ)) + n[2] * Dy(u(t, Γ)) + u(t, Γ) ~ 0, Γ, ctx, s)
+        @test symeq(B, expected + s.U[1])
+    end
+    # a Cartesian derivative of a trace on a box face is accepted with or without the normal
+    @test symeq(slot_condition(Dx(u(t, Γr)) ~ 0, Γr, ctx, s), s.G[1])
+end
+
+struct BoxDisc <: PDEBase.AbstractBoxDiscretization
+    t::Any
+end
+PDEBase.get_time(d::BoxDisc) = d.t
+
+@testset "valid conormal data is routed without judging its domain" begin
+    @testset "clamp data with an infinite bound is finite" begin
+        @parameters t x y
+        @variables u(..)
+        Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+        rect = Rectangle(0.0 .. 1.0, 0.0 .. 2.0)
+        Γl = boundarypiece(rect, :left)
+        bcs = [
+            u(0, x, y) ~ 0, NormalDerivative(Γl)(u(t, Γl)) ~ clamp(y, 0, Inf), u(t, 1.0, y) ~ 0,
+            u(t, x, 0.0) ~ 0, u(t, x, 2.0) ~ 0,
+        ]
+        @named sys = PDESystem(
+            [Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))], bcs,
+            [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], []
+        )
+        v = VariableMap(sys, BoxDisc(t))
+        orders = Dict(z => d_orders(z, bcs, v) for z in all_ivs(v))
+        an = analyse(sys, v, PDEBase.parse_bcs(bcs, v, orders, BoxDisc(t)))
+        @test only(an.natural).eq == 1
+        Φ = substitute(only(an.natural).Φ, Dict(an.slots.X[2] => 0.5); fold = Val(true))
+        @test Symbolics.value(Φ) == -0.5
+    end
+    @testset "a radicand that is negative only by roundoff" begin
+        # the length of (1, 1, 1) projected onto the facet plane, defined for every unit normal
+        s = StateSlots(1, 3, 0)
+        G, N = s.G, s.N
+        eq, Φ = route_natural(sum(G .* N) - sqrt(3 - sum(N)^2), [collect(G)], N, s)
+        @test eq == 1
+        @test Symbolics.value(substitute(Φ, Dict(N[1] => 1, N[2] => 0, N[3] => 0); fold = Val(true))) ≈ sqrt(2)
+    end
+    @testset "a positive denominator with a linear term" begin
+        # 1 + N₁ + N₁² = (N₁ + 1/2)² + 3/4
+        s = StateSlots(1, 2, 0)
+        G, N = s.G, s.N
+        eq, Φ = route_natural((sum(G .* N) - 3) / (1 + N[1] + N[1]^2), [collect(G)], N, s)
+        @test eq == 1 && symeq(Φ, 3)
+    end
 end
