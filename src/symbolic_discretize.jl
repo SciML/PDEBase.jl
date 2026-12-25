@@ -62,8 +62,8 @@ end
 function SciMLBase.symbolic_discretize(
         pdesys::PDESystem, discretization::AbstractEquationSystemDiscretization; checks = true
     )
-    t = get_time(discretization)
     (; boundarymap, v, pdesys, complexmap) = parsed_boundary_map(pdesys, discretization; checks)
+    t = get_time(discretization)
     # Extract tspan
     tspan = t !== nothing ? v.intervals[t] : nothing
 
