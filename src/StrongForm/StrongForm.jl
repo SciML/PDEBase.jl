@@ -22,6 +22,7 @@ using ..PDEBase: VariableMap, LowerBoundary, UpperBoundary, InterfaceBoundary, P
     _check_sides_finite
 
 include("types.jl")
+include("show.jl")
 include("whitelist.jl")
 include("split_time.jl")
 include("split_divergence.jl")
