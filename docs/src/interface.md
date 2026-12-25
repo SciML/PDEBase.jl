@@ -17,19 +17,24 @@ API for discretizer authors, not an application-level solver API.
 The equation-system pipeline calls the hooks in this order:
 
 1. `interface_errors(pdesys, discretization)` checks the original system before
-   normalization can rebuild symbolic variables.
-2. PDEBase normalizes the system and constructs its `VariableMap`.
-3. `interface_errors(pdesys, v, discretization)` performs checks that need the map.
-4. `parse_bcs` creates the boundary map, then `check_boundarymap` validates it.
-5. `should_transform` optionally enables `transform_pde_system!`.
-6. `construct_disc_state`, `construct_discrete_space`, and
+   anything is rewritten.
+2. `lower_boundaries` rewrites the boundary conditions into the form the
+   discretizer consumes.
+3. `VariableMap(pdesys, discretization)` normalizes symbolic variables and
+   domains.
+4. `interface_errors(pdesys, v, discretization)` rejects unsupported systems that
+   need the map, before work is allocated.
+5. `parse_bcs` creates the boundary map, then `check_boundarymap` validates it.
+6. `should_transform` optionally enables `transform_pde_system!`.
+7. `construct_disc_state`, `construct_discrete_space`, and
    `construct_var_equation_mapping` create the discretizer state.
-7. `construct_differential_discretizer` precomputes derivative data.
-8. For each PDE, `get_eqvar` selects its discrete variable and
+8. `construct_differential_discretizer` precomputes derivative data.
+9. `split_ics_bcs` separates initial conditions from spatial boundary conditions.
+10. For each PDE, `get_eqvar` selects its discrete variable and
    `discretize_equation!` updates the state in place.
-9. `generate_ic_defaults` creates discrete initial values.
-10. `generate_metadata` stores data needed by the generated problem and solution.
-11. `generate_system` constructs the final symbolic system.
+11. `generate_ic_defaults` creates discrete initial values.
+12. `generate_metadata` stores data needed by the generated problem and solution.
+13. `generate_system` constructs the final symbolic system.
 
 The default methods are intentionally conservative no-ops. A production
 discretizer must override the hooks that construct its space, map, derivative
@@ -84,6 +89,10 @@ end
 
 `AbstractEquationSystemDiscretization` is for ODE/DAE-like symbolic systems;
 `AbstractOptimizationSystemDiscretization` is for optimization systems.
+Equation-system discretizers on interval or box domains subtype
+`AbstractBoxDiscretization`, and those on general meshes subtype
+`AbstractMeshDiscretization`; both are `AbstractEquationSystemDiscretization`s,
+so every hook default applies to them unchanged.
 `AbstractDiscreteSpace`, `AbstractVarEqMapping`,
 `AbstractDifferentialDiscretizer`, and `AbstractDiscretizationState` describe
 the values exchanged by the protocol and are intentionally free of concrete
@@ -97,11 +106,25 @@ input. `should_transform` must be a pure decision for the supplied system;
 `transform_pde_system!` is called only when it returns `true` and must return the
 system consumed by later hooks.
 
+`parse_bcs` builds the boundary map that `check_boundarymap` and `split_ics_bcs` receive.
+Its four-argument form dispatches on the discretization family.
+
 ```@docs
+PDEBase.parse_bcs
+PDEBase.lower_boundaries
 PDEBase.interface_errors
 PDEBase.check_boundarymap
 PDEBase.should_transform
 PDEBase.transform_pde_system!
+```
+
+`parsed_boundary_map` first runs `expand_vector_operators`, then the analysis steps above, up to and including
+`check_boundarymap`, without discretizing, for tools that only need the parsed boundary
+map. `symbolic_discretize` calls it.
+
+```@docs
+PDEBase.parsed_boundary_map
+PDEBase.expand_vector_operators
 ```
 
 ## Construction
@@ -124,10 +147,13 @@ PDEBase.construct_differential_discretizer
 `discretize_equation!` is the only per-equation hook. It should append or mutate
 the state and leave system construction to `generate_system`. The finalization
 hooks should keep the metadata and initial-value representations consistent;
+`split_ics_bcs` decides which parsed boundaries become initial values and which
+are passed to `discretize_equation!` as `bcmap`;
 `generate_system` receives the `checks` keyword and should forward it to the
 symbolic system constructor.
 
 ```@docs
+PDEBase.split_ics_bcs
 PDEBase.discretize_equation!
 PDEBase.generate_ic_defaults
 PDEBase.generate_metadata
@@ -145,6 +171,33 @@ PDEBase.get_system_unknowns
 PDEBase.get_system_inputs
 PDEBase.get_eqvar
 PDEBase.add_metadata!
+```
+
+## Supported Conditions
+
+The [SciMLBase PDE interface](https://docs.sciml.ai/SciMLBase/dev/interfaces/PDE/)
+asks each discretizer package to document its supported geometries and its
+Dirichlet, Neumann, Robin, periodic, interface and other boundary-condition
+classes. `supported_conditions` gives that documentation one machine-readable
+place. PDEBase never calls it during discretization; it is for documentation and
+introspection, and unsupported input should still be rejected by
+`interface_errors` or `check_boundarymap`. The default declares nothing, which
+means unknown rather than unsupported.
+
+```julia
+PDEBase.supported_conditions(::MyDiscretization) = PDEBase.SupportedConditions(
+    geometries = (:box,), dirichlet = true, neumann = true, robin = true,
+    periodic = true, interface = true
+)
+```
+
+`show(stdout, MIME"text/markdown"(), PDEBase.supported_conditions(MyDiscretization()))`
+prints the declaration as a Markdown table that can be pasted into, or generated
+for, the discretizer's documentation.
+
+```@docs
+PDEBase.supported_conditions
+PDEBase.SupportedConditions
 ```
 
 ## Solution Interface
@@ -180,6 +233,19 @@ interface, a discretizer:
     variables to their `ivdomain` entry, and the call
     `(sol::PDENoTimeSolution{T, N, S, D})(args...; dv = nothing)` for evaluation at
     arbitrary points, dispatching on its own `D` so that discretizers do not collide.
+
+```@docs
+PDEBase.make_pdesys_compatible
+```
+
+`make_pdesys_compatible` flattens array-valued dependent variables before discretization.
+Use `replaced_vars(v::VariableMap)` to translate between each generated scalar variable
+and the original indexed variable. Its dictionary maps flattened scalar variables to
+user-facing indexed variables, and is empty when no array-valued dependent variables are
+present. A solution wrapper can reverse these pairs when serving scalar queries such as
+`sol[u(x)[1]]`. For an array-valued query such as `sol[u(x)]`, iterate the entries of the
+queried array (for example `collect(u(x))`) and look each component up in the map so the
+returned components follow the array's index order.
 
 MethodOfLines.jl (`MOLMetadata`) and NeuralPDE.jl (`PINNMetadata`) are the reference
 implementations.

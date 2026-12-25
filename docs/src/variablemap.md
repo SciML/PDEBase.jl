@@ -20,6 +20,8 @@ struct VariableMap
     x2i         # Spatial variable to index mapping
     i2x         # Index to spatial variable mapping
     replaced_vars  # Variables replaced during preprocessing
+    domains     # Raw domain pairing per independent variable: Dict(x => (x, y) ∈ Ω)
+    spatial_axes   # Spatial variables in declared order: the axis order of spatial_domain(v)
 end
 ```
 
@@ -99,6 +101,14 @@ Returns all dependent variables.
 ```julia
 depvars(v)  # Returns [u(t,x,y), v(t,x,y), ...]
 ```
+
+### `replaced_vars(v::VariableMap)`
+
+Returns the dictionary created when array-valued dependent variables are flattened.
+Each key is a normalized scalar variable and its value is the corresponding original
+indexed variable. The map is empty when no array-valued dependent variables are
+present. Discretizer solution wrappers can reverse this correspondence to support
+user queries written with the original array variable.
 
 ### `indvars(v::VariableMap)`
 

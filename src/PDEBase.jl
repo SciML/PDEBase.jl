@@ -1,5 +1,6 @@
 module PDEBase
 import DomainSets
+import LinearAlgebra
 using IntervalSets: var".."
 import ModelingToolkitBase
 import PrecompileTools
@@ -8,7 +9,7 @@ import Symbolics
 import SymbolicUtils
 using ModelingToolkitBase: PDESystem, ProblemTypeCtx, System, get_bcs, get_connector_type,
     get_domain, get_dvs, get_eqs, get_gui_metadata, get_iv, get_ivs, get_metadata, get_ps,
-    get_systems, get_unknowns, inputs, mtkcompile
+    get_systems, get_unknowns, initialization_equations, inputs, mtkcompile
 using PrecompileTools: @compile_workload, @setup_workload
 using SciMLBase: AbstractDiscretization, AbstractDiscretizationMetadata, NonlinearProblem,
     ODEFunction, ODEProblem
@@ -30,6 +31,30 @@ Discretizer packages subtype this type and implement the developer extension
 hooks documented in the [Developer Extension API](@ref developer_extension_api).
 """
 abstract type AbstractEquationSystemDiscretization <: AbstractDiscretization end
+
+"""
+    AbstractBoxDiscretization <: AbstractEquationSystemDiscretization
+
+Supertype for equation-system discretizations whose spatial domain is an
+interval or a product of intervals, such as finite difference and
+pseudospectral methods.
+
+Boundary conditions reach these discretizations in endpoint-substituted form,
+for example `u(t, 0, y)` on the lower `x` face; `lower_boundaries` is the hook
+that rewrites other boundary spellings into that form.
+"""
+abstract type AbstractBoxDiscretization <: AbstractEquationSystemDiscretization end
+
+"""
+    AbstractMeshDiscretization <: AbstractEquationSystemDiscretization
+
+Supertype for equation-system discretizations whose spatial domain is a
+general mesh, such as finite element methods.
+
+Boundary conditions for these discretizations are keyed by named boundary
+pieces of the mesh rather than by interval endpoints.
+"""
+abstract type AbstractMeshDiscretization <: AbstractEquationSystemDiscretization end
 
 """
     AbstractOptimizationSystemDiscretization <: AbstractDiscretization
@@ -97,24 +122,35 @@ Concrete state is returned by `construct_disc_state` and is updated in place by
 """
 abstract type AbstractDiscretizationState end
 
+include("fallbacks.jl")
 include("symbolic_utils.jl")
 include("utils.jl")
+include("mesh_domain.jl")
+include("facet_normal.jl")
 include("variable_map.jl")
+include("classify.jl")
+include("box_lowering.jl")
 include("interface_defaults.jl")
 include("discretization_state.jl")
 include("parse_boundaries.jl")
 include("periodic_map.jl")
 include("make_pdesys_compatible.jl")
+include("vector_operators.jl")
 include("symbolic_discretize.jl")
+include("dae_support.jl")
+include("StrongForm/StrongForm.jl")
 include("precompilation.jl")
 
 export AbstractDiscreteSpace, AbstractCartesianDiscreteSpace, AbstractVarEqMapping,
     AbstractDifferentialDiscretizer, AbstractDiscretizationState,
-    AbstractEquationSystemDiscretization, AbstractOptimizationSystemDiscretization
+    AbstractEquationSystemDiscretization, AbstractOptimizationSystemDiscretization,
+    AbstractBoxDiscretization, AbstractMeshDiscretization
 
 export AbstractBoundary, AbstractTruncatingBoundary, AbstractInterfaceBoundary,
     LowerBoundary, UpperBoundary, InterfaceBoundary,
-    HigherOrderInterfaceBoundary
+    HigherOrderInterfaceBoundary, PieceBoundary
+
+export BoundaryPiece, boundarypiece, boundarypieces, NormalDerivative
 
 export get_time
 export count_differentials, differential_order, has_derivatives, find_derivative, d_orders,
@@ -122,16 +158,36 @@ export count_differentials, differential_order, has_derivatives, find_derivative
     get_all_depvars, split_terms, split_additive_terms, subsmatch, ex2term, safe_unwrap,
     recursive_unwrap, flatten_vardict, filter_interfaces, isperiodic, isinterface,
     haslowerupper, has_interfaces, isupper
-export VariableMap
-export ivs, all_ivs, depvar, depvars, indvars, x2i
+export VariableMap, spatial_domain
+export MeshDomain, Region, regions
+export ivs, all_ivs, depvar, depvars, indvars, replaced_vars, x2i
 export PeriodicMap
+export classify_argument, classify_call, classify_condition, substitute_traces, assert_no_traces
+export to_box_bcs
+
+# Argument classes, locations and condition classes returned by the classifier. Their
+# names are generic, so they stay qualified.
+@public ArgumentClass, Free, BoxFace, Piece, Interior, ConditionClass, location, boxface, normal,
+    FacetNormal
+
+# Mesh-domain interface, implemented by mesh backends.
+@public meshdim, facetset_names, cellset_names, contains_point, backend_mesh
+
+# Syntactic boundary-condition classification.
+@public BCKind, Essential, Natural, Robin, bckind
+
+# Analysis half of `symbolic_discretize`, for tools that need the boundary map only.
+@public parsed_boundary_map, expand_vector_operators
 
 # Versioned extension points for PDE discretization packages. These remain
 # qualified so that ordinary applications do not accidentally depend on them.
-@public interface_errors, check_boundarymap, should_transform, transform_pde_system!,
+@public parse_bcs, lower_boundaries, interface_errors, check_boundarymap, should_transform,
+    transform_pde_system!, split_ics_bcs,
     construct_disc_state, construct_discrete_space, construct_var_equation_mapping,
     construct_differential_discretizer, discretize_equation!, generate_ic_defaults,
     generate_metadata, generate_system, get_discvars, get_system_inputs,
-    get_system_unknowns, get_eqvar, add_metadata!
+    get_system_unknowns, get_eqvar, add_metadata!, BrownFullBasicInitUnsafeError,
+    brown_init_offenders, differential_unknowns, dae_operating_point, time_derivative_order,
+    make_pdesys_compatible, StrongForm, supported_conditions, SupportedConditions
 
 end # module PDEBase

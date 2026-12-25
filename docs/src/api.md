@@ -5,6 +5,8 @@ This page provides a comprehensive reference for all exported types and function
 ```@docs
 PDEBase.AbstractEquationSystemDiscretization
 PDEBase.AbstractOptimizationSystemDiscretization
+PDEBase.AbstractBoxDiscretization
+PDEBase.AbstractMeshDiscretization
 PDEBase.AbstractDiscreteSpace
 PDEBase.AbstractCartesianDiscreteSpace
 PDEBase.AbstractVarEqMapping
@@ -17,6 +19,7 @@ PDEBase.LowerBoundary
 PDEBase.UpperBoundary
 PDEBase.InterfaceBoundary
 PDEBase.HigherOrderInterfaceBoundary
+PDEBase.PieceBoundary
 PDEBase.VariableMap
 PDEBase.PeriodicMap
 PDEBase.count_differentials
@@ -47,7 +50,20 @@ PDEBase.all_ivs
 PDEBase.depvar
 PDEBase.depvars
 PDEBase.indvars
+PDEBase.replaced_vars
 PDEBase.x2i
+PDEBase.BoundaryPiece
+PDEBase.boundarypiece
+PDEBase.boundarypieces
+PDEBase.FacetNormal
+```
+
+`NormalDerivative` is documented here only while PDEBase defines its own fallback; once
+Symbolics provides it, the Symbolics documentation covers it.
+
+```@autodocs
+Modules = [PDEBase]
+Filter = t -> nameof(t) === :NormalDerivative
 ```
 
 ## Abstract Types
@@ -61,6 +77,14 @@ Base type for discretizations that produce systems of ODEs or DAEs.
 **`AbstractOptimizationSystemDiscretization <: AbstractDiscretization`**
 
 Base type for discretizations targeting optimization problems.
+
+**`AbstractBoxDiscretization <: AbstractEquationSystemDiscretization`**
+
+Base type for equation-system discretizations on interval or box domains.
+
+**`AbstractMeshDiscretization <: AbstractEquationSystemDiscretization`**
+
+Base type for equation-system discretizations on general meshes.
 
 ### Space Types
 
@@ -125,6 +149,10 @@ Interface condition connecting two regions at zero-th order. Fields:
 
 Interface condition with derivatives (e.g., flux continuity). Additional fields include `depvars`, `indvars`, and `order`.
 
+**`PieceBoundary <: AbstractBoundary`**
+
+Condition written with traces on a named `BoundaryPiece`, produced by `parse_bcs` for an `AbstractMeshDiscretization`. Fields: `u`, `piece`, `depvars`, `eq`, `kind` (`Essential`, `Natural` or `Robin`) and `order`.
+
 ## Concrete Types
 
 **`VariableMap`**
@@ -154,6 +182,9 @@ For detailed documentation of interface functions, see [Developer Extension API]
 
 | Function | Purpose |
 |----------|---------|
+| `parsed_boundary_map` | Parse and check the boundary map without discretizing |
+| `expand_vector_operators` | Rewrite `Grad`, `Divergence`, `Curl` and `Laplacian` into `Differential` terms |
+| `lower_boundaries` | Rewrite boundary conditions for the discretizer |
 | `interface_errors` | Check PDESystem compatibility |
 | `check_boundarymap` | Validate boundary conditions |
 | `should_transform` | Determine if system needs transformation |
@@ -162,6 +193,7 @@ For detailed documentation of interface functions, see [Developer Extension API]
 | `construct_discrete_space` | Build discrete grid and variables |
 | `construct_var_equation_mapping` | Map variables to equations |
 | `construct_differential_discretizer` | Prepare derivative approximations |
+| `split_ics_bcs` | Separate initial and boundary conditions |
 | `discretize_equation!` | Convert PDE to discrete equations |
 | `generate_ic_defaults` | Create initial conditions |
 | `generate_metadata` | Build discretization metadata |
@@ -222,3 +254,15 @@ For detailed documentation of interface functions, see [Developer Extension API]
 | `ex2term(term, v)` | Convert to term variable |
 | `safe_unwrap(x)` | Unwrap Num types |
 | `recursive_unwrap(ex)` | Recursively unwrap |
+
+## DAE Support
+
+Helpers for building a `DAEProblem` from a discretized system without `mtkcompile`.
+
+```@docs
+PDEBase.BrownFullBasicInitUnsafeError
+PDEBase.brown_init_offenders
+PDEBase.differential_unknowns
+PDEBase.dae_operating_point
+PDEBase.time_derivative_order
+```

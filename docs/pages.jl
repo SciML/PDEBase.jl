@@ -4,10 +4,13 @@ pages = [
     "Interface" => [
         "Developer Extension API" => "interface.md",
         "Discretization Workflow" => "workflow.md",
+        "Strong-Form Analysis" => "strongform.md",
     ],
     "Types" => [
         "VariableMap" => "variablemap.md",
+        "Domains" => "domains.md",
         "Boundary Conditions" => "boundaries.md",
+        "Argument Classification" => "classify.md",
     ],
     "API Reference" => "api.md",
 ]

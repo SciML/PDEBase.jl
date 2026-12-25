@@ -3,6 +3,27 @@ using ModelingToolkit
 using Symbolics
 using Test
 
+@testset "Complex systems without boundary conditions" begin
+    @parameters t x
+    @variables u(..) z(..)::Complex
+    Dt = Differential(t)
+    for (label, dv, eqs) in (
+            ("untyped", u(t, x), [im * Dt(u(t, x)) ~ u(t, x)]),
+            ("typed", z(t, x), [Dt(real(z(t, x))) ~ 1, Dt(imag(z(t, x))) ~ 2]),
+        )
+        @testset "$label" begin
+            system = PDESystem(
+                eqs, Equation[], [t ∈ (0, 1), x ∈ (0, 1)], [t, x], [dv];
+                name = :empty_complex_bcs
+            )
+            split, _ = PDEBase.handle_complex(system)
+            @test PDEBase.get_bcs(split) == Equation[]
+            @test length(ModelingToolkit.equations(split)) == 2
+            @test length(PDEBase.get_dvs(split)) == 2
+        end
+    end
+end
+
 @testset "Complex PDE equations retain real-imaginary coupling" begin
     @parameters t x
     @variables ψ(..) χ(..) Reψ(..) Imψ(..) Reχ(..) Imχ(..)
@@ -36,13 +57,9 @@ using Test
     )
     @test length(PDEBase.get_bcs(split)) == 8
 
-    complex_bc_system = PDESystem(
-        [Dt(ψ(t, x)) ~ Dxx(ψ(t, x))],
-        [ψ(t, 0) ~ cos(t) + im * sin(t)],
-        [t ∈ (0, 1), x ∈ (0, 1)], [t, x], [ψ(t, x)];
-        name = :complex_dirichlet_test
-    )
-    complex_bc = only(PDEBase._flatten_bcs(PDEBase.get_bcs(complex_bc_system)))
+    # `~` pre-splits a complex right-hand side on an untyped field; the
+    # `Equation` constructor keeps the unsplit condition.
+    complex_bc = Equation(unwrap(ψ(t, 0)), unwrap(cos(t) + im * sin(t)))
     redvmaps = Dict(operation(unwrap(ψ(t, 0))) => operation(unwrap(Reψ(t, 0))))
     imdvmaps = Dict(operation(unwrap(ψ(t, 0))) => operation(unwrap(Imψ(t, 0))))
     split_bc = PDEBase.split_complex_bc(complex_bc, redvmaps, imdvmaps)
@@ -51,6 +68,66 @@ using Test
         isequal(Symbolics.value(Symbolics.simplify(residual(split_bc[i]) - residual(expected_bc[i]))), 0)
             for i in eachindex(expected_bc)
     )
+end
+
+@testset "Real BC/IC data is not duplicated into the imaginary part" begin
+    @parameters t x
+    @variables ψ(..) Reψ(..) Imψ(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dxx = Differential(x)^2
+
+    residual(eq) = Symbolics.simplify(eq.lhs - eq.rhs)
+    same_equation(actual, expected) = isequal(
+        Symbolics.value(Symbolics.simplify(residual(actual) - residual(expected))), 0
+    )
+
+    # Real inhomogeneous Dirichlet data goes to the real component only
+    pdesys = PDESystem(
+        [im * Dt(ψ(t, x)) ~ Dxx(ψ(t, x))],
+        [ψ(0, x) ~ 0, ψ(t, 0) ~ exp(-t), ψ(t, 1) ~ 0],
+        [t ∈ (0, 1), x ∈ (0, 1)], [t, x], [ψ(t, x)];
+        name = :real_bc_data_test
+    )
+    split, _ = PDEBase.handle_complex(pdesys)
+    bcs = PDEBase.get_bcs(split)
+    expected_bcs = [
+        Reψ(0, x) ~ 0, Imψ(0, x) ~ 0,
+        Reψ(t, 0) ~ exp(-t), Imψ(t, 0) ~ 0,
+        Reψ(t, 1) ~ 0, Imψ(t, 1) ~ 0,
+    ]
+    @test length(bcs) == length(expected_bcs)
+    @test all(any(same_equation(bc, expected) for bc in bcs) for expected in expected_bcs)
+
+    # Real initial-condition Pairs get an imaginary part of 0
+    pdesys_pair = PDESystem(
+        [im * Dt(ψ(t, x)) ~ Dxx(ψ(t, x))],
+        [ψ(0, x) => sin(π * x), ψ(t, 0) ~ 0, ψ(t, 1) ~ 0],
+        [t ∈ (0, 1), x ∈ (0, 1)], [t, x], [ψ(t, x)];
+        name = :real_ic_data_test
+    )
+    split2, _ = PDEBase.handle_complex(pdesys_pair)
+    bcs2 = PDEBase.get_bcs(split2)
+    expected2 = [
+        Reψ(0, x) ~ sin(π * x), Imψ(0, x) ~ 0,
+        Reψ(t, 0) ~ 0, Imψ(t, 0) ~ 0,
+        Reψ(t, 1) ~ 0, Imψ(t, 1) ~ 0,
+    ]
+    @test length(bcs2) == length(expected2)
+    @test all(any(same_equation(bc, expected) for bc in bcs2) for expected in expected2)
+
+    # Real derivative BCs keep the Differential and zero the imaginary data
+    pdesys_dx = PDESystem(
+        [im * Dt(ψ(t, x)) ~ Dxx(ψ(t, x))],
+        [Dx(ψ(t, 0)) ~ 3],
+        [t ∈ (0, 1), x ∈ (0, 1)], [t, x], [ψ(t, x)];
+        name = :real_derivative_bc_test
+    )
+    split3, _ = PDEBase.handle_complex(pdesys_dx)
+    bcs3 = PDEBase.get_bcs(split3)
+    expected3 = [Dx(Reψ(t, 0)) ~ 3, Dx(Imψ(t, 0)) ~ 0]
+    @test length(bcs3) == length(expected3)
+    @test all(any(same_equation(bc, expected) for bc in bcs3) for expected in expected3)
 end
 
 @testset "Mixed complex-typed and untyped dependent variables" begin

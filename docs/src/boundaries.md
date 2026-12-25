@@ -6,6 +6,7 @@ PDEBase.jl provides a type hierarchy for representing boundary conditions that a
 
 ```
 AbstractBoundary
+├── PieceBoundary
 └── AbstractTruncatingBoundary
     ├── LowerBoundary
     ├── UpperBoundary
@@ -96,6 +97,48 @@ struct HigherOrderInterfaceBoundary <: AbstractInterfaceBoundary
 end
 ```
 
+### `PieceBoundary`
+
+A condition on a named piece of the boundary of a mesh, written with traces such as
+`u(t, Γ) ~ g`, `Dn(u(t, Γ)) ~ 0` with `Dn = NormalDerivative(Γ)`, or
+`k * Dn(u(t, Γ)) + α * u(t, Γ) ~ β`. `parse_bcs` builds these for an
+`AbstractMeshDiscretization` and files them under the piece, `boundarymap[operation(u)][Γ]`.
+
+```julia
+struct PieceBoundary <: AbstractBoundary
+    u        # The first trace in the condition, e.g. u(t, Γ)
+    piece    # The BoundaryPiece Γ
+    depvars  # Dependent variables in the condition
+    eq       # The boundary equation
+    kind     # PDEBase.Essential(), Natural() or Robin(), from PDEBase.bckind
+    order    # Highest derivative order on a trace; a NormalDerivative counts one
+end
+```
+
+### Facet normal
+
+`PDEBase.normal(Γ)` for a `BoundaryPiece` `Γ` returns a `Vector{Num}` with one symbolic
+component per spatial dimension of the parent domain. Component `n[d]` is the term
+`PDEBase.FacetNormal(Γ)(d)`, printed `n_<name>(d)`; `d` is the position in `indvars(v)`, the
+order of the spatial arguments of the dependent variables, which is not always the order of the
+axes of a box declared in the domain. A condition on `Γ` may use it as a coefficient, for example
+for a vector-valued field `E`, an absorbing (radiation) boundary term with an impedance
+(Robin-type) part:
+
+```julia
+n = PDEBase.normal(Γ)
+# the components of curl E × n = -(n × curl E): the signed trace the residual below uses. Written as the
+# divergence of its antisymmetric gradient tensor, curl curl E has outward flux +(n × curl E), so
+# this residual carries the opposite sign.
+curl_trace(i) = sum(n[c] * (D[c](E[i](t, Γ)) - D[i](E[c](t, Γ))) for c in 1:3)  # D = (Dx, Dy, Dz)
+bc(i) = curl_trace(i) + γ * (n[i] * sum(n[d] * E[d](t, Γ) for d in 1:3) - E[i](t, Γ)) ~ g
+```
+
+Cartesian derivatives of traces on a piece, rejected without a normal, are accepted in a
+condition that contains `normal(Γ)` of that piece. The backend receives the component as the
+slot `N[d]`, see the strong-form page. `normal` is not exported, because DomainSets exports its
+own `normal`; write `PDEBase.normal`.
+
 ## Boundary Map Structure
 
 During discretization, boundary conditions are organized into a nested dictionary structure:
@@ -185,7 +228,13 @@ all_boundaries = flatten_vardict(boundarymap)
 
 ## Parsing Boundary Conditions
 
-The `parse_bcs` function (internal) processes the raw boundary conditions from the PDESystem:
+The `parse_bcs` function (public, qualified as `PDEBase.parse_bcs`) processes the raw boundary conditions from the PDESystem.
+`symbolic_discretize` calls `parse_bcs(bcs, v, orders, discretization)`, which dispatches on
+the discretization family: an `AbstractBoxDiscretization` finds each condition's face by
+classifying its calls with `classify_call`, an `AbstractMeshDiscretization` builds a
+`PieceBoundary` per traced condition, and any other `AbstractEquationSystemDiscretization`
+uses the substitution matching of the three-argument form. The box and default methods build
+the same boundary objects:
 
 1. Generates matching rules for lower and upper boundaries
 2. Iterates through each boundary condition equation
