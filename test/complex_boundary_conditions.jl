@@ -65,6 +65,23 @@ using Test
         )
     end
 
+    @testset "Untyped Pair conditions with complex numeric literals split exactly" begin
+        for rhs in (im, 2im, 1 + 2im, 0.5im, 1 / (1 + im))
+            expected = [
+                Reψ(0, x) ~ real(rhs),
+                Imψ(0, x) ~ imag(rhs),
+                Reψ(t, 0) ~ 0,
+                Imψ(t, 0) ~ 0,
+                Reψ(t, 1) ~ 0,
+                Imψ(t, 1) ~ 0,
+            ]
+            for eq in (Dt(ψ(t, x)) ~ Dxx(ψ(t, x)), im * Dt(ψ(t, x)) ~ Dxx(ψ(t, x)))
+                system = split([eq], [ψ(0, x) => rhs, ψ(t, 0) ~ 0, ψ(t, 1) ~ 0])
+                @test same_equations(PDEBase.get_bcs(system), expected)
+            end
+        end
+    end
+
     @testset "Untyped pre-split complex Dirichlet condition splits exactly" begin
         # `ψ(t, 0) ~ cos(t) + im*sin(t)` on an untyped field reaches PDEBase as
         # the pre-split pair `[ψ(t, 0) ~ cos(t), 0 ~ sin(t)]`.
@@ -221,7 +238,11 @@ using Test
         # `[0 ~ ψ(t, 0), Dx(ψ(t, 0)) ~ 0]`; read as groupings they would
         # become clamped conditions.
         equations = [im * Dt(ψ(t, x)) ~ Dxx(ψ(t, x))]
-        for robin in (ψ(t, 0) + im * Dx(ψ(t, 0)) ~ 0, im * Dx(ψ(t, 0)) ~ ψ(t, 0))
+        for robin in (
+                ψ(t, 0) + im * Dx(ψ(t, 0)) ~ 0,
+                im * Dx(ψ(t, 0)) ~ ψ(t, 0),
+                Dx(ψ(t, 1)) + im * ψ(t, 1) ~ 0,
+            )
             @test_throws ArgumentError split(equations, [robin, ψ(t, 1) ~ 0])
         end
         for group in ([ψ(t, 0) ~ 0, Dx(ψ(t, 0)) ~ 0], [0 ~ ψ(t, 0), Dx(ψ(t, 0)) ~ 0])

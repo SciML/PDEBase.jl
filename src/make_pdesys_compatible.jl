@@ -348,9 +348,10 @@ function split_complex_eq(eq, redvmaps, imdvmaps; expand_derivatives = true)
 end
 
 function split_complex_bc(eq, redvmaps, imdvmaps)
-    # For Pair type (initial conditions), treat the pair as an equation so the
-    # right-hand side is split through the complex map like an equation's rhs.
-    eq isa Pair && (eq = eq.first ~ eq.second)
+    # For Pair type (initial conditions), build Equation directly rather than
+    # with `~`, which drops the imaginary part of numeric complex literals on
+    # an untyped Num.
+    eq isa Pair && (eq = Equation(safe_unwrap(eq.first), safe_unwrap(eq.second)))
 
     # Boundary conditions are evaluated at points, where expand_derivatives
     # reduces `Differential(x)(f(t, 1))` to 0 because the boundary argument
