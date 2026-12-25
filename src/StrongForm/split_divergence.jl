@@ -93,12 +93,82 @@ differentiable_in(c, x) = is_smooth(c, x) && !is_piecewise(derivative_in(c, x), 
 "Continuous enough to be differentiated a.e.: free of [`DISCONTINUOUS_FUNCTIONS`](@ref)."
 continuous_in(c, x) = is_smooth(c, x, DISCONTINUOUS_FUNCTIONS) && !has_nan(derivative_in(c, x))
 
+const COMPARISONS = (<, <=, >, >=, ==, !=)
+
+is_zero(ex) = isequal(Symbolics.simplify(Symbolics.expand(Num(ex))), Num(0))
+
+"The factors of `ex` that stand for a field or a derivative of one: calls of a symbolic function or a `Differential` depending on `x`."
+function state_leaves!(found, ex, x)
+    iscall(ex) && depends_on(ex, x) || return found
+    op = operation(ex)
+    if op isa Differential || op isa SymbolicUtils.BasicSymbolic
+        any(s -> isequal(s, ex), found) || push!(found, ex)
+    else
+        foreach(a -> state_leaves!(found, a, x), arguments(ex))
+    end
+    return found
+end
+
+"""
+The expressions `f` such that the comparisons in the `ifelse` condition `c` switch only where some
+`f == 0`, or `nothing` if `c` is not built from comparisons, `&`, `|`, `!` and `xor`.
+"""
+function switching_expressions!(found, c, x)
+    depends_on(c, x) || return found
+    iscall(c) || return nothing
+    op, args = operation(c), arguments(c)
+    if any(f -> op === f, COMPARISONS)
+        push!(found, Num(args[1]) - Num(args[2]))
+        return found
+    end
+    any(f -> op === f, (&, |, !, xor)) || return nothing
+    for a in args
+        switching_expressions!(found, a, x) === nothing && return nothing
+    end
+    return found
+end
+
+"""
+Is `g` zero wherever `f` is, by solving `f == 0` for one factor `f` is linear in? A `false` only
+means that no such proof was found.
+"""
+function vanishes_where_zero(g, f, x)
+    is_smooth(unwrap(f), x) || return false
+    leaves = state_leaves!(Any[], unwrap(f), x)
+    isempty(leaves) && push!(leaves, x)
+    z = unwrap(Symbolics.variable(:boundary_unknown))
+    return any(leaves) do s
+        fz = Num(Symbolics.substitute(unwrap(f), Dict(s => z)))
+        slope = Symbolics.expand_derivatives(Differential(z)(fz))
+        (depends_on(unwrap(slope), z) || is_zero(slope)) && return false
+        root = -Symbolics.substitute(fz, Dict(z => 0)) / slope
+        return is_zero(Symbolics.substitute(g, Dict(s => unwrap(root))))
+    end
+end
+
+"""
+Does the `ifelse` `ifelse(c, a, b)` jump in `x`? Only if a branch does, or the branches differ where
+`c` switches: a kink, equal branches, or a condition on another coordinate give a continuous
+function.
+"""
+function ifelse_has_jump(c, a, b, x)
+    (has_jump(a, x) || has_jump(b, x)) && return true
+    depends_on(c, x) || return false
+    g = Num(a) - Num(b)
+    is_zero(g) && return false
+    fs = switching_expressions!(Num[], c, x)
+    fs === nothing && return true
+    return !all(f -> vanishes_where_zero(g, f, x), fs)
+end
+
 "Does `c`, as a function of `x`, contain a jump from [`DISCONTINUOUS_FUNCTIONS`](@ref)?"
 function has_jump(c, x)
     depends_on(c, x) || return false
     iscall(c) || return false
-    any(f -> operation(c) === f, DISCONTINUOUS_FUNCTIONS) && return true
-    return any(a -> has_jump(a, x), arguments(c))
+    op, args = operation(c), arguments(c)
+    op === ifelse && return ifelse_has_jump(args[1], args[2], args[3], x)
+    any(f -> op === f, DISCONTINUOUS_FUNCTIONS) && return true
+    return any(a -> has_jump(a, x), args)
 end
 
 """
