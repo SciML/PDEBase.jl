@@ -110,13 +110,9 @@ function generate_system(
 
     ps_raw = get_ps(pdesys)
     ps_raw = ps_raw === nothing || ps_raw === SciMLBase.NullParameters() ? Num[] : ps_raw
-    # get_ps may return Pairs (e.g. [v => 0.5]); extract symbols and merge values into defaults
-    if !isempty(ps_raw) && first(ps_raw) isa Pair
-        ps = Num[first(p) for p in ps_raw]
-        merge!(sys_defaults, Dict{Any, Any}(first(p) => last(p) for p in ps_raw))
-    else
-        ps = ps_raw
-    end
+    # Some parameters may be given with a value (`v => 0.5`), which goes into the defaults
+    merge!(sys_defaults, Dict{Any, Any}(p for p in ps_raw if p isa Pair))
+    ps = [p isa Pair ? first(p) : p for p in ps_raw]
     return try
         if t === nothing
             # At the time of writing, NonlinearProblems require that the system of equations be in this form:
