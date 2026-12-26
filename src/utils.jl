@@ -73,11 +73,13 @@ function d_orders(x, pdeeqs, v = nothing)
     # Handle both Equation (has lhs, rhs) and Pair (has first, second) types
     _get_rhs(pde) = safe_unwrap(pde isa Pair ? pde.second : pde.rhs)
     _get_lhs(pde) = safe_unwrap(pde isa Pair ? pde.first : pde.lhs)
+    variable = safe_unwrap(x)
     orders = Set{Int}()
     for pde in pdeeqs
-        union!(orders, differential_order(_get_rhs(pde), safe_unwrap(x), v))
-        union!(orders, differential_order(_get_lhs(pde), safe_unwrap(x), v))
+        _differential_order!(orders, _get_rhs(pde), variable, v)
+        _differential_order!(orders, _get_lhs(pde), variable, v)
     end
+    delete!(orders, 0)
     return sort!(collect(orders); rev = true)
 end
 
