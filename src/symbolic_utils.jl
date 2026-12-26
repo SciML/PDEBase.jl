@@ -324,29 +324,6 @@ function _get_depvars!(depvars::Set, eq, depvar_ops)
     return nothing
 end
 
-function get_indvars(eq, v)
-    ivs = Set()
-    _get_indvars!(ivs, safe_unwrap(eq), v)
-    return ivs
-end
-
-# Internal helper to avoid allocations from closures and intermediate sets
-function _get_indvars!(ivs::Set, eq, v)
-    if iscall(eq)
-        for arg in arguments(eq)
-            _get_indvars!(ivs, arg, v)
-        end
-    else
-        for x in v.x̄
-            if isequal(eq, x)
-                push!(ivs, eq)
-                break
-            end
-        end
-    end
-    return nothing
-end
-
 # Helper function to get left and right sides from Equation or Pair
 # In MTK v11, initial conditions can be specified as Pairs (=>) instead of Equations (~)
 @inline function _get_lhs_rhs(x::Equation)
