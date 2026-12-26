@@ -102,8 +102,28 @@ function jump_depends_on(ex, x, cache)
     end
 end
 
+is_boundary_zero(ex) = (v = unwrap_const(ex); v isa Real && iszero(v))
+
 function boundary_zero(g, rules)
-    return isequal(Symbolics.substitute(g, rules; fold = Val(true)), 0)
+    value = Symbolics.substitute(g, rules; fold = Val(true))
+    iscall(value) || return is_boundary_zero(value)
+    return is_boundary_zero(boundary_value(value, IdDict{typeof(g), typeof(g)}()))
+end
+
+function boundary_value(ex, cache)
+    iscall(ex) || return ex
+    return get!(cache, ex) do
+        op, args = operation(ex), arguments(ex)
+        values = map(arg -> boundary_value(arg, cache), args)
+        if op === ifelse
+            condition, a, b = values
+            flag = unwrap_const(condition)
+            flag isa Bool && return flag ? a : b
+            isequal(a, b) && return a
+        end
+        all(i -> values[i] === args[i], eachindex(args)) && return ex
+        return maketerm(typeof(ex), op, values, metadata(ex))
+    end
 end
 
 function quadratic_boundary_roots(f, s)
@@ -111,7 +131,8 @@ function quadratic_boundary_roots(f, s)
     a = unwrap_const(get(coeffs, s^2, 0))
     b = unwrap_const(get(coeffs, s, 0))
     c = unwrap_const(constant)
-    all(v -> v isa Union{Integer, Rational}, (a, b, c)) || return nothing
+    all(v -> v isa Union{Integer, Rational, AbstractFloat} && isfinite(v), (a, b, c)) ||
+        return nothing
     iszero(a) && return nothing
     a, b, c = Rational{BigInt}.((a, b, c))
     d = b^2 - 4a * c
@@ -140,10 +161,12 @@ function vanishes_where_zero(g, f, x, cache)
         a, b, linear = Symbolics.linear_expansion(f, leaf)
         slope = unwrap_const(a)
         if linear && slope isa Real && isfinite(slope) && !iszero(slope)
-            return boundary_zero(g, Dict(leaf => -b / a))
+            boundary_zero(g, Dict(leaf => -b / a)) && return true
+            continue
         end
         roots = quadratic_boundary_roots(f, leaf)
-        roots === nothing || return all(root -> boundary_zero(g, Dict(leaf => root)), roots)
+        roots === nothing && continue
+        all(root -> boundary_zero(g, Dict(leaf => root)), roots) && return true
     end
     return false
 end
@@ -159,7 +182,7 @@ function switching_agrees(c, g, x, cache, checked)
             lhs, rhs = args
             any(arg -> has_jump(arg, x, cache), args) && return false
             f = unwrap(Num(lhs) - Num(rhs))
-            isequal(f, 0) && return true
+            is_boundary_zero(f) && return true
             for (from, to) in ((lhs, rhs), (rhs, lhs))
                 jump_depends_on(from, x, cache) || continue
                 boundary_zero(g, Dict(from => to)) && return true
@@ -177,7 +200,7 @@ function ifelse_has_jump(c, a, b, x, cache)
     has_jump(b, x, cache) && return true
     jump_depends_on(c, x, cache) || return false
     g = unwrap(Num(a) - Num(b))
-    isequal(g, 0) && return false
+    is_boundary_zero(g) && return false
     return !switching_agrees(c, g, x, cache, IdDict{typeof(x), Bool}())
 end
 

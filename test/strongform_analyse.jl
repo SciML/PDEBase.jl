@@ -190,6 +190,12 @@ end
         xv -> abs(xv) < 1 ? -sign(xv) : 0.0,
         (-2.0, -0.5, 0.5, 2.0)
     )
+    check_continuous(
+        ifelse(x^2 < 1, ifelse(y < 0.5, 1 - x^2, 2 - 2x^2), 0),
+        xv -> abs(xv) < 1 ? 1 - xv^2 : 0.0,
+        xv -> abs(xv) < 1 ? -2xv : 0.0,
+        (-0.5, 0.5, 2.0); ivs = [t, x, y], U = U
+    )
     # Equal branches.
     check_continuous(ifelse(x < 0.5, 1 + x^2, 1 + x^2), xv -> 1 + xv^2, xv -> 2xv, (0.2, 0.8))
     # A condition on another coordinate: the coefficient does not jump in x.
@@ -224,15 +230,20 @@ end
     end
     @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
 
-    c = ifelse(x^2 < 1, 1 - x, 0)
+    for c in (ifelse(x * U1 < 0, x, 2x), ifelse(x^2 < 1, 1 - x, 0))
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+        @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    end
+
+    c = ifelse(x * U1 < 0, x * U1, 2x * U1)
     an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
-    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    @test check_evaluable(an.strong[1]) === nothing
 end
 
 @testset "Shared ifelse branches have bounded jump analysis" begin
     c = x
     for i in 1:15
-        c = ifelse(x < i, c, c)
+        c = ifelse(x < i, c, c + x - i)
     end
     ex, var = Symbolics.unwrap(c), Symbolics.unwrap(x)
     @test !has_jump(ex, var)
