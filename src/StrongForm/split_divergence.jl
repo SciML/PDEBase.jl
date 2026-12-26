@@ -95,80 +95,106 @@ continuous_in(c, x) = is_smooth(c, x, DISCONTINUOUS_FUNCTIONS) && !has_nan(deriv
 
 const COMPARISONS = (<, <=, >, >=, ==, !=)
 
-is_zero(ex) = isequal(Symbolics.simplify(Symbolics.expand(Num(ex))), Num(0))
-
-"The factors of `ex` that stand for a field or a derivative of one: calls of a symbolic function or a `Differential` depending on `x`."
-function state_leaves!(found, ex, x)
-    iscall(ex) && depends_on(ex, x) || return found
-    op = operation(ex)
-    if op isa Differential || op isa SymbolicUtils.BasicSymbolic
-        any(s -> isequal(s, ex), found) || push!(found, ex)
-    else
-        foreach(a -> state_leaves!(found, a, x), arguments(ex))
-    end
-    return found
-end
-
-"""
-The expressions `f` such that the comparisons in the `ifelse` condition `c` switch only where some
-`f == 0`, or `nothing` if `c` is not built from comparisons, `&`, `|`, `!` and `xor`.
-"""
-function switching_expressions!(found, c, x)
-    depends_on(c, x) || return found
-    iscall(c) || return nothing
-    op, args = operation(c), arguments(c)
-    if any(f -> op === f, COMPARISONS)
-        push!(found, Num(args[1]) - Num(args[2]))
-        return found
-    end
-    any(f -> op === f, (&, |, !, xor)) || return nothing
-    for a in args
-        switching_expressions!(found, a, x) === nothing && return nothing
-    end
-    return found
-end
-
-"""
-Is `g` zero wherever `f` is, by solving `f == 0` for one factor `f` is linear in? A `false` only
-means that no such proof was found.
-"""
-function vanishes_where_zero(g, f, x)
-    is_smooth(unwrap(f), x) || return false
-    leaves = state_leaves!(Any[], unwrap(f), x)
-    isempty(leaves) && push!(leaves, x)
-    z = unwrap(Symbolics.variable(:boundary_unknown))
-    return any(leaves) do s
-        fz = Num(Symbolics.substitute(unwrap(f), Dict(s => z)))
-        slope = Symbolics.expand_derivatives(Differential(z)(fz))
-        (depends_on(unwrap(slope), z) || is_zero(slope)) && return false
-        root = -Symbolics.substitute(fz, Dict(z => 0)) / slope
-        return is_zero(Symbolics.substitute(g, Dict(s => unwrap(root))))
+function jump_depends_on(ex, x, cache)
+    return get!(cache.dependencies, ex) do
+        isequal(ex, x) || iscall(ex) &&
+            any(arg -> jump_depends_on(arg, x, cache), arguments(ex))
     end
 end
 
-"""
-Does the `ifelse` `ifelse(c, a, b)` jump in `x`? Only if a branch does, or the branches differ where
-`c` switches: a kink, equal branches, or a condition on another coordinate give a continuous
-function.
-"""
-function ifelse_has_jump(c, a, b, x)
-    (has_jump(a, x) || has_jump(b, x)) && return true
-    depends_on(c, x) || return false
-    g = Num(a) - Num(b)
-    is_zero(g) && return false
-    fs = switching_expressions!(Num[], c, x)
-    fs === nothing && return true
-    return !all(f -> vanishes_where_zero(g, f, x), fs)
+function boundary_zero(g, rules)
+    return isequal(Symbolics.substitute(g, rules; fold = Val(true)), 0)
+end
+
+function quadratic_boundary_roots(f, s)
+    coeffs, constant = Symbolics.semipolynomial_form(f, [s], 2; consts = false)
+    a = unwrap_const(get(coeffs, s^2, 0))
+    b = unwrap_const(get(coeffs, s, 0))
+    c = unwrap_const(constant)
+    all(v -> v isa Union{Integer, Rational}, (a, b, c)) || return nothing
+    iszero(a) && return nothing
+    a, b, c = Rational{BigInt}.((a, b, c))
+    d = b^2 - 4a * c
+    d < 0 && return ()
+    p, q = isqrt(numerator(d)), isqrt(denominator(d))
+    p^2 == numerator(d) && q^2 == denominator(d) || return nothing
+    r = p // q
+    return ((-b - r) / (2a), (-b + r) / (2a))
+end
+
+# Every factor can supply a switching surface. Affine elimination is only
+# valid when the slope cannot vanish and introduce another component.
+function vanishes_where_zero(g, f, x, cache)
+    jump_depends_on(f, x, cache) || return true
+    (isequal(g, f) || isequal(g, -f)) && return true
+    if iscall(f)
+        op, args = operation(f), arguments(f)
+        op === (*) && return all(arg -> vanishes_where_zero(g, arg, x, cache), args)
+        if op === (^) && (p = unwrap_const(args[2]); p isa Integer && p > 0)
+            return vanishes_where_zero(g, args[1], x, cache)
+        end
+    end
+    leaves = Symbolics.get_variables(f)
+    for leaf in leaves
+        jump_depends_on(leaf, x, cache) || continue
+        a, b, linear = Symbolics.linear_expansion(f, leaf)
+        slope = unwrap_const(a)
+        if linear && slope isa Real && isfinite(slope) && !iszero(slope)
+            return boundary_zero(g, Dict(leaf => -b / a))
+        end
+        roots = quadratic_boundary_roots(f, leaf)
+        roots === nothing || return all(root -> boundary_zero(g, Dict(leaf => root)), roots)
+    end
+    return false
+end
+
+# Check each comparison in a Boolean condition. An unresolved surface keeps the
+# derivative intact, as does a comparison operand that can itself jump.
+function switching_agrees(c, g, x, cache, checked)
+    return get!(checked, c) do
+        jump_depends_on(c, x, cache) || return true
+        iscall(c) || return false
+        op, args = operation(c), arguments(c)
+        if any(f -> f === op, COMPARISONS)
+            lhs, rhs = args
+            any(arg -> has_jump(arg, x, cache), args) && return false
+            f = unwrap(Num(lhs) - Num(rhs))
+            isequal(f, 0) && return true
+            for (from, to) in ((lhs, rhs), (rhs, lhs))
+                jump_depends_on(from, x, cache) || continue
+                boundary_zero(g, Dict(from => to)) && return true
+            end
+            return vanishes_where_zero(g, f, x, cache)
+        end
+        any(f -> f === op, (&, |, !, xor)) || return false
+        return all(arg -> switching_agrees(arg, g, x, cache, checked), args)
+    end
+end
+
+function ifelse_has_jump(c, a, b, x, cache)
+    has_jump(a, x, cache) && return true
+    isequal(a, b) && return false
+    has_jump(b, x, cache) && return true
+    jump_depends_on(c, x, cache) || return false
+    g = unwrap(Num(a) - Num(b))
+    isequal(g, 0) && return false
+    return !switching_agrees(c, g, x, cache, IdDict{typeof(x), Bool}())
 end
 
 "Does `c`, as a function of `x`, contain a jump from [`DISCONTINUOUS_FUNCTIONS`](@ref)?"
 function has_jump(c, x)
-    depends_on(c, x) || return false
-    iscall(c) || return false
-    op, args = operation(c), arguments(c)
-    op === ifelse && return ifelse_has_jump(args[1], args[2], args[3], x)
-    any(f -> op === f, DISCONTINUOUS_FUNCTIONS) && return true
-    return any(a -> has_jump(a, x), args)
+    cache = (; dependencies = IdDict{typeof(x), Bool}(), jumps = IdDict{typeof(x), Bool}())
+    return has_jump(c, x, cache)
+end
+
+function has_jump(c, x, cache)
+    return get!(cache.jumps, c) do
+        jump_depends_on(c, x, cache) && iscall(c) || return false
+        op, args = operation(c), arguments(c)
+        op === ifelse && return ifelse_has_jump(args[1], args[2], args[3], x, cache)
+        any(f -> f === op, DISCONTINUOUS_FUNCTIONS) && return true
+        return any(arg -> has_jump(arg, x, cache), args)
+    end
 end
 
 """
