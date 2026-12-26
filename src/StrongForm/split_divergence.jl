@@ -106,38 +106,21 @@ is_boundary_zero(ex) = (v = unwrap_const(ex); v isa Real && iszero(v))
 
 function boundary_zero(g, rules)
     value = Symbolics.substitute(g, rules; fold = Val(true))
-    iscall(value) || return is_boundary_zero(value)
-    value = boundary_value(value, IdDict{typeof(g), typeof(g)}())
-    iscall(value) || return is_boundary_zero(value)
-    # Normalize the boundary polynomial while treating the remaining calls as atoms.
-    _, residual = Symbolics.semipolynomial_form(value, (), 0; consts = false)
-    return is_boundary_zero(residual)
+    return is_boundary_zero(SymbolicUtils.simplify(value; expand = true, simplify_fractions = false))
 end
 
-function boundary_value(ex, cache)
-    iscall(ex) || return ex
-    return get!(cache, ex) do
-        op, args = operation(ex), arguments(ex)
-        values = map(arg -> boundary_value(arg, cache), args)
-        if op === ifelse
-            condition, a, b = values
-            flag = unwrap_const(condition)
-            flag isa Bool && return flag ? a : b
-            isequal(a, b) && return a
-        end
-        all(i -> values[i] === args[i], eachindex(args)) && return ex
-        return maketerm(typeof(ex), op, values, metadata(ex))
-    end
-end
-
-function quadratic_boundary_roots(f, s)
+function boundary_roots(f, s)
     coeffs, constant = Symbolics.semipolynomial_form(f, [s], 2; consts = false)
     a = unwrap_const(get(coeffs, s^2, 0))
     b = unwrap_const(get(coeffs, s, 0))
+    if is_boundary_zero(a)
+        depends_on(constant, s) && return nothing
+        # A nonconstant slope can vanish and introduce another component.
+        return b isa Real && isfinite(b) && !iszero(b) ? (-constant / b,) : nothing
+    end
     c = unwrap_const(constant)
     all(v -> v isa Union{Integer, Rational, AbstractFloat} && isfinite(v), (a, b, c)) ||
         return nothing
-    iszero(a) && return nothing
     a, b, c = Rational{BigInt}.((a, b, c))
     d = b^2 - 4a * c
     d < 0 && return ()
@@ -147,8 +130,7 @@ function quadratic_boundary_roots(f, s)
     return ((-b - r) / (2a), (-b + r) / (2a))
 end
 
-# Every factor can supply a switching surface. Affine elimination is only
-# valid when the slope cannot vanish and introduce another component.
+# Every factor can supply a switching surface.
 function vanishes_where_zero(g, f, x, cache)
     jump_depends_on(f, x, cache) || return true
     (isequal(g, f) || isequal(g, -f)) && return true
@@ -159,24 +141,16 @@ function vanishes_where_zero(g, f, x, cache)
             return vanishes_where_zero(g, args[1], x, cache)
         end
     end
-    leaves = Symbolics.get_variables(f)
-    for leaf in leaves
+    for leaf in Symbolics.get_variables(f)
         jump_depends_on(leaf, x, cache) || continue
-        a, b, linear = Symbolics.linear_expansion(f, leaf)
-        slope = unwrap_const(a)
-        if linear && slope isa Real && isfinite(slope) && !iszero(slope)
-            boundary_zero(g, Dict(leaf => -b / a)) && return true
-            continue
-        end
-        roots = quadratic_boundary_roots(f, leaf)
+        roots = boundary_roots(f, leaf)
         roots === nothing && continue
         all(root -> boundary_zero(g, Dict(leaf => root)), roots) && return true
     end
     return false
 end
 
-# Check each comparison in a Boolean condition. An unresolved surface keeps the
-# derivative intact, as does a comparison operand that can itself jump.
+# Check every comparison that can switch.
 function switching_agrees(c, g, x, cache, checked)
     return get!(checked, c) do
         jump_depends_on(c, x, cache) || return true
@@ -198,17 +172,6 @@ function switching_agrees(c, g, x, cache, checked)
     end
 end
 
-function ifelse_has_jump(c, a, b, x, cache)
-    has_jump(a, x, cache) && return true
-    isequal(a, b) && return false
-    has_jump(b, x, cache) && return true
-    jump_depends_on(c, x, cache) || return false
-    g = unwrap(Num(a) - Num(b))
-    is_boundary_zero(g) && return false
-    return !switching_agrees(c, g, x, cache, IdDict{typeof(x), Bool}())
-end
-
-"Does `c`, as a function of `x`, contain a jump from [`DISCONTINUOUS_FUNCTIONS`](@ref)?"
 function has_jump(c, x)
     cache = (; dependencies = IdDict{typeof(x), Bool}(), jumps = IdDict{typeof(x), Bool}())
     return has_jump(c, x, cache)
@@ -218,7 +181,13 @@ function has_jump(c, x, cache)
     return get!(cache.jumps, c) do
         jump_depends_on(c, x, cache) && iscall(c) || return false
         op, args = operation(c), arguments(c)
-        op === ifelse && return ifelse_has_jump(args[1], args[2], args[3], x, cache)
+        if op === ifelse
+            cond, a, b = args
+            (has_jump(a, x, cache) || has_jump(b, x, cache)) && return true
+            jump_depends_on(cond, x, cache) || return false
+            g = unwrap(Num(a) - Num(b))
+            return !is_boundary_zero(g) && !switching_agrees(cond, g, x, cache, IdDict{typeof(x), Bool}())
+        end
         any(f -> f === op, DISCONTINUOUS_FUNCTIONS) && return true
         return any(arg -> has_jump(arg, x, cache), args)
     end
