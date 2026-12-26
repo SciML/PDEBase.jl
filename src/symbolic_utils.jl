@@ -24,60 +24,70 @@ This allows expressions like `Dx(u(t, boundary_value))` to work correctly.
 pde_substitute(u(t, x), Dict(x => 0))
 ```
 """
-@inline function pde_substitute(expr, dict)
-    return _pde_sub(safe_unwrap(expr), Dict(safe_unwrap(k) => safe_unwrap(v) for (k, v) in pairs(dict)))
+function pde_substitute(expr, dict)
+    return _pde_sub(safe_unwrap(expr), _pde_sub_rules(dict), IdDict{Any, Any}())
 end
+
+_pde_sub_rules(rule::Pair) = _pde_sub_rules((rule,))
+_pde_sub_rules(rules) = Dict(safe_unwrap(k) => safe_unwrap(v) for (k, v) in rules)
 
 const _PDE_SUB_DEBUG = Ref(false)
 
-function _pde_sub(expr, dict::Dict)
-    # If expr is a Differential operator itself, don't substitute it
-    # This prevents Differential(x) from becoming Differential(constant)
-    if expr isa Differential
-        return expr
+function _pde_sub(expr, dict, cache)
+    if haskey(cache, expr)
+        return cache[expr]
+    end
+    return cache[expr] = _pde_sub_uncached(expr, dict, cache)
+end
+
+function _pde_sub_uncached(expr, dict, cache)
+    # Keep differentiation variables symbolic.
+    expr isa Differential && return expr
+    if haskey(dict, expr)
+        value = dict[expr]
+        if _PDE_SUB_DEBUG[] && iscall(expr) && operation(expr) isa Differential
+            println("DEBUG _pde_sub: Found derivative match")
+            println("  expr: ", expr)
+            println("  returning: ", value)
+        end
+        return value
     end
 
-    # Check if expr is directly in the dict
-    # Important: check ALL keys for a match, including derivative expressions
-    for (k, v) in pairs(dict)
-        if isequal(expr, k)
-            # Found exact match - return the substitution value directly
-            if _PDE_SUB_DEBUG[] && iscall(expr) && operation(expr) isa Differential
-                println("DEBUG _pde_sub: Found derivative match")
-                println("  expr: ", expr)
-                println("  returning: ", v)
-            end
-            return v
+    iscall(expr) || return expr
+    op = operation(expr)
+    args = arguments(expr)
+    if op isa Differential
+        if _PDE_SUB_DEBUG[]
+            println("DEBUG _pde_sub: Processing Differential call (no match found in dict)")
+            println("  expr: ", expr)
+            println("  dict keys: ", collect(keys(dict)))
+        end
+        arg = only(args)
+        new_arg = _pde_sub(arg, dict, cache)
+        new_arg === arg && return expr
+        new_arg = convert(typeof(expr), new_arg)
+        while iscall(new_arg) && (inner = operation(new_arg)) isa Differential && isequal(inner.x, op.x)
+            op = Differential(op.x, op.order + inner.order)
+            new_arg = only(arguments(new_arg))
+        end
+        return maketerm(typeof(expr), op, [new_arg], metadata(expr))
+    end
+
+    new_op = _pde_sub(op, dict, cache)
+    new_args = nothing
+    for i in eachindex(args)
+        arg = args[i]
+        new_arg = _pde_sub(arg, dict, cache)
+        if new_arg !== arg
+            new_args === nothing && (new_args = collect(Any, args))
+            new_args[i] = new_arg
         end
     end
-
-    # If it's a call expression, recurse into it
-    if iscall(expr)
-        op = operation(expr)
-        args = arguments(expr)
-
-        # Handle operation - if it's a Differential, don't substitute inside it
-        if op isa Differential
-            if _PDE_SUB_DEBUG[]
-                println("DEBUG _pde_sub: Processing Differential call (no match found in dict)")
-                println("  expr: ", expr)
-                println("  dict keys: ", collect(keys(dict)))
-            end
-            # Substitute only in the arguments (the stuff inside Dx(...))
-            # but not in the Differential operator itself
-            new_args = [_pde_sub(arg, dict) for arg in args]
-            return op(new_args...)
-        else
-            # For other operations, substitute in both operation and arguments
-            new_op = _pde_sub(op, dict)
-            new_args = [_pde_sub(arg, dict) for arg in args]
-            # Reconstruct the term
-            return maketerm(typeof(expr), new_op, new_args, metadata(expr))
-        end
+    if new_args === nothing
+        new_op === op && return expr
+        return maketerm(typeof(expr), new_op, args, metadata(expr))
     end
-
-    # Base case - return as-is (numbers, symbols not in dict, etc.)
-    return expr
+    return maketerm(typeof(expr), new_op, new_args, metadata(expr))
 end
 
 """
@@ -271,12 +281,22 @@ subs_alleqs!(eqs, [x => 1])
 ```
 """
 function subs_alleqs!(eqs, bcs, rules)
-    subs_alleqs!(eqs, rules)
-    return subs_alleqs!(bcs, rules)
+    dict = _pde_sub_rules(rules)
+    cache = IdDict{Any, Any}()
+    _subs_alleqs!(eqs, dict, cache)
+    return _subs_alleqs!(bcs, dict, cache)
 end
 
 function subs_alleqs!(eqs, rules)
-    return map!(eq -> substitute(eq.lhs, rules) ~ substitute(eq.rhs, rules), eqs, eqs)
+    return _subs_alleqs!(eqs, _pde_sub_rules(rules), IdDict{Any, Any}())
+end
+
+function _subs_alleqs!(eqs, dict, cache)
+    return map!(eqs, eqs) do eq
+        lhs = _pde_sub(safe_unwrap(eq.lhs), dict, cache)
+        rhs = _pde_sub(safe_unwrap(eq.rhs), dict, cache)
+        return lhs ~ rhs
+    end
 end
 
 """
@@ -611,7 +631,7 @@ function ex2term(term, v)
     exdv = last(sort(symdvs, by = u -> length(arguments(u))))
     name = Symbol("⟦" * string(term) * "⟧")
     newop = Symbolics.variable(name; T = SymbolicUtils.symtype(operation(exdv)))
-    return newop(arguments(exdv)...)
+    return safe_unwrap(newop(arguments(exdv)...))
 end
 
 """
