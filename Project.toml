@@ -17,7 +17,6 @@ Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
 TermInterface = "8ea1fca8-c5ef-4a55-8b96-4e9afe9c9a3c"
 
 [compat]
-AllocCheck = "0.2"
 BenchmarkTools = "1"
 DomainSets = "0.8"
 IntervalSets = "0.7.14"
@@ -38,7 +37,6 @@ Test = "1"
 julia = "1.10"
 
 [extras]
-AllocCheck = "9b6a8646-10ed-4001-bbdc-1d2f46dfbb1a"
 BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
 ModelingToolkit = "961ee093-0014-501f-94e3-6117800e7a78"
 PDESystemLibrary = "d14f9848-fe58-4297-bd22-c1aba6f3000d"
@@ -48,4 +46,4 @@ SymbolicUtils = "d1185830-fcd6-423d-90d6-eec64667417b"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["AllocCheck", "BenchmarkTools", "ModelingToolkit", "PDESystemLibrary", "SafeTestsets", "SciMLTesting", "SymbolicUtils", "Test"]
+test = ["BenchmarkTools", "ModelingToolkit", "PDESystemLibrary", "SafeTestsets", "SciMLTesting", "SymbolicUtils", "Test"]
