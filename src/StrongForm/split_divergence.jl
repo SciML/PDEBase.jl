@@ -93,6 +93,106 @@ differentiable_in(c, x) = is_smooth(c, x) && !is_piecewise(derivative_in(c, x), 
 "Continuous enough to be differentiated a.e.: free of [`DISCONTINUOUS_FUNCTIONS`](@ref)."
 continuous_in(c, x) = is_smooth(c, x, DISCONTINUOUS_FUNCTIONS) && !has_nan(derivative_in(c, x))
 
+const COMPARISONS = (<, <=, >, >=, ==, !=)
+
+function jump_depends_on(ex, x, cache)
+    return get!(cache.dependencies, ex) do
+        isequal(ex, x) || iscall(ex) &&
+            any(arg -> jump_depends_on(arg, x, cache), arguments(ex))
+    end
+end
+
+is_boundary_zero(ex) = (v = unwrap_const(ex); v isa Real && iszero(v))
+
+function boundary_zero(g, rules)
+    value = Symbolics.substitute(g, rules; fold = Val(true))
+    return is_boundary_zero(SymbolicUtils.simplify(value; expand = true, simplify_fractions = false))
+end
+
+function boundary_roots(f, s)
+    coeffs, constant = Symbolics.semipolynomial_form(f, [s], 2; consts = false)
+    a = unwrap_const(get(coeffs, s^2, 0))
+    b = unwrap_const(get(coeffs, s, 0))
+    if is_boundary_zero(a)
+        depends_on(constant, s) && return nothing
+        # A nonconstant slope can vanish and introduce another component.
+        return b isa Real && isfinite(b) && !iszero(b) ? (-constant / b,) : nothing
+    end
+    c = unwrap_const(constant)
+    all(v -> v isa Union{Integer, Rational, AbstractFloat} && isfinite(v), (a, b, c)) ||
+        return nothing
+    a, b, c = Rational{BigInt}.((a, b, c))
+    d = b^2 - 4a * c
+    d < 0 && return ()
+    p, q = isqrt(numerator(d)), isqrt(denominator(d))
+    p^2 == numerator(d) && q^2 == denominator(d) || return nothing
+    r = p // q
+    return ((-b - r) / (2a), (-b + r) / (2a))
+end
+
+# Every factor can supply a switching surface.
+function vanishes_where_zero(g, f, x, cache)
+    jump_depends_on(f, x, cache) || return true
+    (isequal(g, f) || isequal(g, -f)) && return true
+    if iscall(f)
+        op, args = operation(f), arguments(f)
+        op === (*) && return all(arg -> vanishes_where_zero(g, arg, x, cache), args)
+        if op === (^) && (p = unwrap_const(args[2]); p isa Integer && p > 0)
+            return vanishes_where_zero(g, args[1], x, cache)
+        end
+    end
+    for leaf in Symbolics.get_variables(f)
+        jump_depends_on(leaf, x, cache) || continue
+        roots = boundary_roots(f, leaf)
+        roots === nothing && continue
+        all(root -> boundary_zero(g, Dict(leaf => root)), roots) && return true
+    end
+    return false
+end
+
+# Check every comparison that can switch.
+function switching_agrees(c, g, x, cache, checked)
+    return get!(checked, c) do
+        jump_depends_on(c, x, cache) || return true
+        iscall(c) || return false
+        op, args = operation(c), arguments(c)
+        if any(f -> f === op, COMPARISONS)
+            lhs, rhs = args
+            any(arg -> has_jump(arg, x, cache), args) && return false
+            f = unwrap(Num(lhs) - Num(rhs))
+            is_boundary_zero(f) && return true
+            for (from, to) in ((lhs, rhs), (rhs, lhs))
+                jump_depends_on(from, x, cache) || continue
+                boundary_zero(g, Dict(from => to)) && return true
+            end
+            return vanishes_where_zero(g, f, x, cache)
+        end
+        any(f -> f === op, (&, |, !, xor)) || return false
+        return all(arg -> switching_agrees(arg, g, x, cache, checked), args)
+    end
+end
+
+function has_jump(c, x)
+    cache = (; dependencies = IdDict{typeof(x), Bool}(), jumps = IdDict{typeof(x), Bool}())
+    return has_jump(c, x, cache)
+end
+
+function has_jump(c, x, cache)
+    return get!(cache.jumps, c) do
+        jump_depends_on(c, x, cache) && iscall(c) || return false
+        op, args = operation(c), arguments(c)
+        if op === ifelse
+            cond, a, b = args
+            (has_jump(a, x, cache) || has_jump(b, x, cache)) && return true
+            jump_depends_on(cond, x, cache) || return false
+            g = unwrap(Num(a) - Num(b))
+            return !is_boundary_zero(g) && !switching_agrees(cond, g, x, cache, IdDict{typeof(x), Bool}())
+        end
+        any(f -> f === op, DISCONTINUOUS_FUNCTIONS) && return true
+        return any(arg -> has_jump(arg, x, cache), args)
+    end
+end
+
 """
     check_expandable(ex, sivs, depvars = ())
 

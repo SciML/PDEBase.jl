@@ -2,7 +2,7 @@ using PDEBase
 using PDEBase.StrongForm
 using PDEBase: BoxFace
 using PDEBase.StrongForm: ProductRule, Reject, SlotContext, Weighted, check_evaluable,
-    split_divergence
+    has_jump, split_divergence
 using IntervalSets: var".."
 using ModelingToolkit: @named, @parameters, PDESystem, get_bcs
 using Symbolics
@@ -149,9 +149,110 @@ end
     @test same(only(an.flux[1]), -(1 + s.T * s.X[1]^2) * s.G[1])
     @test same(an.remainder[1], 2s.T * s.X[1] * s.G[1])
 
-    # ifelse coefficient in divergence form
+    # ifelse coefficient in divergence form: the flux may jump, and `strong` must not
+    # expand that jump into a classical derivative that drops the interface term.
     an, _ = @test_logs analysed([Dt(U1) ~ Dx(ifelse(x < 0.5, 1.0, 3.0) * Dx(U1))], [U1], [t, x]; t)
     @test same(only(an.flux[1]), -ifelse(an.slots.X[1] < 0.5, 1.0, 3.0) * an.slots.G[1])
+    @test check_evaluable(only(an.flux[1])) === nothing
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+end
+
+@testset "Continuous ifelse coefficients keep an evaluable strong residual" begin
+    U1 = u(t, x)
+    # strong = ∂ₜu - ∂ₓ(c ∂ₓu) = ∂ₜu - c′ ∂ₓu - c ∂ₓ²u, with c and c′ taken from each branch.
+    function check_continuous(c, cfun, cprime, xs; ivs = [t, x], U = U1, y0 = 0.3)
+        an, _ = @test_logs analysed([Dt(U) ~ Dx(c * Dx(U))], [U], ivs; t)
+        @test check_evaluable(an.strong[1]) === nothing
+        s = an.slots
+        for xv in xs
+            vals = random_slot_values(an)
+            vals[s.X[1]] = xv
+            length(s.X) > 1 && (vals[s.X[2]] = y0)
+            expected = vals[s.Ud[1]] - cprime(xv) * vals[s.G[1]] - cfun(xv) * vals[s.H[1]]
+            @test slot_value(an.strong[1], vals) ≈ expected
+        end
+        return an
+    end
+
+    # A kink: continuous, with a jump only in the derivative.
+    check_continuous(ifelse(x < 0, x, 2x), xv -> xv < 0 ? xv : 2xv, xv -> xv < 0 ? 1.0 : 2.0, (-0.7, 0.6))
+    # A kink at a shifted point, with the comparison written the other way around.
+    check_continuous(ifelse(x >= 0.5, 3x - 1, x), xv -> xv >= 0.5 ? 3xv - 1 : xv, xv -> xv >= 0.5 ? 3.0 : 1.0, (0.2, 0.8))
+    check_continuous(
+        ifelse(x < 0, (1 + y)^2 + x, 1 + 2y + y^2),
+        xv -> 2.25 + min(xv, 0), xv -> xv < 0 ? 1.0 : 0.0,
+        (-0.5, 0.5); ivs = [t, x, y], U = U, y0 = 0.5
+    )
+    check_continuous(
+        ifelse(x^2 < 1, 1 - x^2, 0),
+        xv -> abs(xv) < 1 ? 1 - xv^2 : 0.0,
+        xv -> abs(xv) < 1 ? -2xv : 0.0,
+        (-0.5, 0.5, 2.0)
+    )
+    check_continuous(
+        ifelse(x^2 < 1, ifelse(x < 0, 1 + x, 1 - x), 0),
+        xv -> max(1 - abs(xv), 0),
+        xv -> abs(xv) < 1 ? -sign(xv) : 0.0,
+        (-2.0, -0.5, 0.5, 2.0)
+    )
+    check_continuous(
+        ifelse(x^2 < 1, ifelse(y < 0.5, 1 - x^2, 2 - 2x^2), 0),
+        xv -> abs(xv) < 1 ? 1 - xv^2 : 0.0,
+        xv -> abs(xv) < 1 ? -2xv : 0.0,
+        (-0.5, 0.5, 2.0); ivs = [t, x, y], U = U
+    )
+    # Equal branches.
+    check_continuous(ifelse(x < 0.5, 1 + x^2, 1 + x^2), xv -> 1 + xv^2, xv -> 2xv, (0.2, 0.8))
+    # A condition on another coordinate: the coefficient does not jump in x.
+    check_continuous(
+        ifelse(y < 0.5, x, 2x), xv -> xv, xv -> 1.0, (0.3, 0.9); ivs = [t, x, y], U = u(t, x, y)
+    )
+    check_continuous(
+        ifelse(y < 0.5, x, 2x), xv -> 2xv, xv -> 2.0, (0.3, 0.9); ivs = [t, x, y], U = u(t, x, y), y0 = 0.9
+    )
+    # A kink between a field and a coordinate.
+    U2 = u(t, x)
+    an, _ = analysed([Dt(U2) ~ Dx(ifelse(U2 < 0, U2, 2U2) * Dx(U2))], [U2], [t, x]; t)
+    @test check_evaluable(an.strong[1]) === nothing
+
+    # A jump inside a branch is still a jump, however the outer condition is written.
+    an, _ = analysed([Dt(U) ~ Dx(ifelse(y < 0.5, ifelse(x < 0.5, 1.0, 3.0), 2x) * Dx(U))], [U], [t, x, y]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    # Branches that meet nowhere on the switching surface jump.
+    an, _ = analysed([Dt(U1) ~ Dx(ifelse(x < 0, x, 2x + 1) * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+end
+
+@testset "Continuity must hold at every switching root" begin
+    U1 = u(t, x)
+    c = ifelse(x * U1 < 0, U1, 2U1)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    s, flux = an.slots, only(an.flux[1])
+    @test check_evaluable(flux) === nothing
+    for (xv, value) in ((-0.5, -2.0), (0.5, -4.0))
+        vals = Dict(s.X[1] => xv, s.U[1] => 2.0, s.G[1] => 1.0)
+        @test slot_value(flux, vals) == value
+    end
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+
+    for c in (ifelse(x * U1 < 0, x, 2x), ifelse(x^2 < 1, 1 - x, 0))
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+        @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    end
+
+    c = ifelse(x * U1 < 0, x * U1, 2x * U1)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test check_evaluable(an.strong[1]) === nothing
+end
+
+@testset "Shared ifelse branches have bounded jump analysis" begin
+    c = x
+    for i in 1:15
+        c = ifelse(x < i, c, c + x - i)
+    end
+    ex, var = Symbolics.unwrap(c), Symbolics.unwrap(x)
+    @test !has_jump(ex, var)
+    @test (@allocated has_jump(ex, var)) < 1_000_000
 end
 
 @testset "Rejections" begin
