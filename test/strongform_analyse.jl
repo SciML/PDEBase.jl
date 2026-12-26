@@ -179,6 +179,11 @@ end
     # A kink at a shifted point, with the comparison written the other way around.
     check_continuous(ifelse(x >= 0.5, 3x - 1, x), xv -> xv >= 0.5 ? 3xv - 1 : xv, xv -> xv >= 0.5 ? 3.0 : 1.0, (0.2, 0.8))
     check_continuous(
+        ifelse(x < 0, (1 + y)^2 + x, 1 + 2y + y^2),
+        xv -> 2.25 + min(xv, 0), xv -> xv < 0 ? 1.0 : 0.0,
+        (-0.5, 0.5); ivs = [t, x, y], U = U, y0 = 0.5
+    )
+    check_continuous(
         ifelse(x^2 < 1, 1 - x^2, 0),
         xv -> abs(xv) < 1 ? 1 - xv^2 : 0.0,
         xv -> abs(xv) < 1 ? -2xv : 0.0,

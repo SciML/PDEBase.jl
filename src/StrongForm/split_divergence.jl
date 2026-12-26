@@ -107,7 +107,11 @@ is_boundary_zero(ex) = (v = unwrap_const(ex); v isa Real && iszero(v))
 function boundary_zero(g, rules)
     value = Symbolics.substitute(g, rules; fold = Val(true))
     iscall(value) || return is_boundary_zero(value)
-    return is_boundary_zero(boundary_value(value, IdDict{typeof(g), typeof(g)}()))
+    value = boundary_value(value, IdDict{typeof(g), typeof(g)}())
+    iscall(value) || return is_boundary_zero(value)
+    # Normalize the boundary polynomial while treating the remaining calls as atoms.
+    _, residual = Symbolics.semipolynomial_form(value, (), 0; consts = false)
+    return is_boundary_zero(residual)
 end
 
 function boundary_value(ex, cache)
