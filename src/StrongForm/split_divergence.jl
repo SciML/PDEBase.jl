@@ -130,7 +130,6 @@ function unsafe_denominator(ex, rules, checked)
 end
 
 function boundary_zero(g, rules)
-    unsafe_denominator(g, rules, IdDict{typeof(g), Bool}()) && return false
     v = boundary_value(g, rules)
     return v isa Real && iszero(v)
 end
@@ -161,9 +160,8 @@ function boundary_roots(f, s, x)
     return ((-b - r) / (2a), (-b + r) / (2a))
 end
 
-function fixed_boundary_condition(c, leaf, root, comparison, checked)
+function boundary_truth(c, leaf, root, side, checked)
     return get!(checked, c) do
-        isequal(c, comparison) && return nothing
         iscall(c) || return (v = unwrap_const(c); v isa Bool ? v : nothing)
         op, args = operation(c), arguments(c)
         if op in COMPARISONS
@@ -174,14 +172,31 @@ function fixed_boundary_condition(c, leaf, root, comparison, checked)
             all(is_exact_boundary_number, coeffs) || return nothing
             a, b, d = Rational{BigInt}.(coeffs)
             v = (a * root + b) * root + d
-            return iszero(v) ? nothing : op(v, 0)
+            if iszero(v)
+                iszero(side) && return nothing
+                slope = 2a * root + b
+                v = iszero(slope) ? a : side * slope
+            end
+            return op(v, 0)
         end
         op in (&, |, !, xor) || return nothing
-        values = map(arg -> fixed_boundary_condition(arg, leaf, root, comparison, checked), args)
+        values = map(arg -> boundary_truth(arg, leaf, root, side, checked), args)
         op === (&) && any(isequal(false), values) && return false
         op === (|) && any(isequal(true), values) && return true
         return all(v -> v isa Bool, values) ? op(values...) : nothing
     end
+end
+
+function is_masked_switch(cond, comparison, leaf, root, x)
+    cond === comparison && return false
+    root isa Rational || return false
+    checked = IdDict{typeof(cond), Union{Nothing, Bool}}()
+    # A state can stay at its root over an interval, so only use sided signs for x itself.
+    isequal(leaf, x) || return boundary_truth(cond, leaf, root, 0, checked) !== nothing
+    left = boundary_truth(cond, leaf, root, -1, checked)
+    left === nothing && return false
+    empty!(checked)
+    return left === boundary_truth(cond, leaf, root, 1, checked)
 end
 
 function polynomial_factor(ex, checked)
@@ -211,18 +226,17 @@ end
 
 # Every factor can supply a switching surface.
 function vanishes_where_zero(f, comparison, proof)
-    (; g, x, cache, cond) = proof
+    (; g, x, cache, cond, safe_denominators) = proof
     jump_depends_on(f, x, cache) || return true
     for leaf in Symbolics.get_variables(f)
         jump_depends_on(leaf, x, cache) || continue
         roots = boundary_roots(f, leaf, x)
         roots === nothing && continue
         all(roots) do root
-            if cond !== comparison && root isa Rational
-                checked = IdDict{typeof(cond), Union{Nothing, Bool}}()
-                fixed_boundary_condition(cond, leaf, root, comparison, checked) === nothing || return true
-            end
-            return boundary_zero(g, Dict(leaf => root))
+            is_masked_switch(cond, comparison, leaf, root, x) && return true
+            rules = Dict(leaf => root)
+            return (safe_denominators || !unsafe_denominator(g, rules, IdDict{typeof(g), Bool}())) &&
+                boundary_zero(g, rules)
         end && return true
     end
     if iscall(f)

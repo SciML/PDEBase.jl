@@ -212,7 +212,9 @@ end
         xv -> 0 < xv < 1 ? xv * (1 - xv) : 0, xv -> 0 < xv < 1 ? 1 - 2xv : 0,
         (-0.2, 0.5, 1.5, 2.5)
     )
-    check_continuous(ifelse((x - 1)^2 < 0, x, 0), _ -> 0, _ -> 0, (0.0, 1.0, 2.0))
+    for cond in ((x - 1)^2 < 0, (x < 0.5) & (x >= 0.5))
+        check_continuous(ifelse(cond, x, 0), _ -> 0, _ -> 0, (0.0, 0.5, 1.0, 2.0))
+    end
     check_continuous(
         ifelse(x^2 < 2, x^3 - 2x, 0),
         xv -> abs(xv) < sqrt(2) ? xv^3 - 2xv : 0,
