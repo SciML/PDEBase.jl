@@ -112,14 +112,24 @@ end
 
 # Keep jump derivatives intact so classical expansion cannot drop the interface term.
 function expand_strong_derivatives(ex, sivs)
-    iscall(ex) || return ex
-    op = operation(ex)
-    args = map(a -> expand_strong_derivatives(a, sivs), arguments(ex))
-    rebuilt = maketerm(typeof(ex), op, args, metadata(ex))
-    op isa Differential || return rebuilt
-    any(isequal(op.x), sivs) && has_jump(only(args), op.x) && return rebuilt
-    expanded = Symbolics.expand_derivatives(rebuilt)
-    return isequal(expanded, rebuilt) ? rebuilt : expand_strong_derivatives(expanded, sivs)
+    return first(expand_strong_derivatives(ex, sivs, IdDict{typeof(ex), Tuple{typeof(ex), Bool}}()))
+end
+
+function expand_strong_derivatives(ex, sivs, expanded)
+    iscall(ex) || return ex, false
+    return get!(expanded, ex) do
+        op = operation(ex)
+        original = arguments(ex)
+        children = map(a -> expand_strong_derivatives(a, sivs, expanded), original)
+        args = map(first, children)
+        rebuilt = all(i -> args[i] === original[i], eachindex(args)) ? ex :
+            maketerm(typeof(ex), op, args, metadata(ex))
+        protected = any(last, children)
+        op isa Differential || return rebuilt, protected
+        protected && return rebuilt, true
+        any(isequal(op.x), sivs) && has_jump(only(args), op.x) && return rebuilt, true
+        return Symbolics.expand_derivatives(rebuilt), false
+    end
 end
 
 """

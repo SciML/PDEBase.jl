@@ -2,7 +2,7 @@ using PDEBase
 using PDEBase.StrongForm
 using PDEBase: BoxFace
 using PDEBase.StrongForm: ProductRule, Reject, SlotContext, Weighted, check_evaluable,
-    has_jump, split_divergence
+    expand_strong_derivatives, has_jump, split_divergence
 using IntervalSets: var".."
 using ModelingToolkit: @named, @parameters, PDESystem, get_bcs
 using Symbolics
@@ -16,8 +16,8 @@ struct TimeDiscretization <: PDEBase.AbstractEquationSystemDiscretization
 end
 PDEBase.get_time(d::TimeDiscretization) = d.time
 
-function prepared(eqs, dvs, ivs; t = nothing, ps = Num[], bcs = Equation[])
-    @named sys = PDESystem(eqs, bcs, [iv ∈ (0.1 .. 1.0) for iv in ivs], ivs, dvs, ps)
+function prepared(eqs, dvs, ivs; t = nothing, ps = Num[], bcs = Equation[], interval = (0.1 .. 1.0))
+    @named sys = PDESystem(eqs, bcs, [iv ∈ interval for iv in ivs], ivs, dvs, ps)
     # The preprocessing `symbolic_discretize` applies before the discretizer hooks.
     PDEBase.cardinalize_eqs!(sys)
     sys, replaced = PDEBase.make_pdesys_compatible(sys)
@@ -201,6 +201,35 @@ end
         xv -> abs(xv) < 1 ? -2xv : 0.0,
         (-0.5, 0.5, 2.0); ivs = [t, x, y], U = U
     )
+    for cond in ((x < 0.5) & (x < 0.75), (x < 0.5) | (x < 0.25))
+        check_continuous(
+            ifelse(cond, x - 0.5, 0), xv -> min(xv - 0.5, 0), xv -> xv < 0.5 ? 1 : 0,
+            (0.2, 0.6, 0.8)
+        )
+    end
+    check_continuous(
+        ifelse((x > 0) & (x < 1) & (x < 2), x * (1 - x), 0),
+        xv -> 0 < xv < 1 ? xv * (1 - xv) : 0, xv -> 0 < xv < 1 ? 1 - 2xv : 0,
+        (-0.2, 0.5, 1.5, 2.5)
+    )
+    check_continuous(ifelse((x - 1)^2 < 0, x, 0), _ -> 0, _ -> 0, (0.0, 1.0, 2.0))
+    check_continuous(
+        ifelse(x^2 < 2, x^3 - 2x, 0),
+        xv -> abs(xv) < sqrt(2) ? xv^3 - 2xv : 0,
+        xv -> abs(xv) < sqrt(2) ? 3xv^2 - 2 : 0,
+        (0.5, 1.0, 2.0)
+    )
+    check_continuous(
+        ifelse(x^2 < 2, x^4 - 2x^2, 0),
+        xv -> abs(xv) < sqrt(2) ? xv^4 - 2xv^2 : 0,
+        xv -> abs(xv) < sqrt(2) ? 4xv^3 - 4xv : 0,
+        (0.5, 1.0, 2.0)
+    )
+    check_continuous(
+        ifelse(x^2 + y^2 < 1, 2 * (x^2 + y^2 - 1), 0),
+        xv -> min(2 * (xv^2 + 0.5^2 - 1), 0), xv -> xv^2 + 0.5^2 < 1 ? 4xv : 0,
+        (0.3, 0.9); ivs = [t, x, y], U = U, y0 = 0.5
+    )
     # Equal branches.
     check_continuous(ifelse(x < 0.5, 1 + x^2, 1 + x^2), xv -> 1 + xv^2, xv -> 2xv, (0.2, 0.8))
     # A condition on another coordinate: the coefficient does not jump in x.
@@ -245,6 +274,39 @@ end
     @test check_evaluable(an.strong[1]) === nothing
 end
 
+@testset "Undefined values at candidate switching roots" begin
+    U1 = u(t, x)
+    for (branch, expected) in ((sqrt(x), sqrt(0.25)), (log(x), log(0.25)))
+        c = ifelse(x^2 < 0.25, branch, 1)
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+        s, flux = an.slots, only(an.flux[1])
+        @test check_evaluable(flux) === nothing
+        @test slot_value(flux, Dict(s.X[1] => 0.25, s.G[1] => 1.0)) ≈ -expected
+        @test slot_value(flux, Dict(s.X[1] => 0.75, s.G[1] => 1.0)) == -1
+        @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    end
+    c = ifelse(x^2 < 0.25, sqrt(x) - sqrt(0.5), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test check_evaluable(only(an.flux[1])) === nothing
+end
+
+@testset "Partly cancelled quotients can jump" begin
+    U1 = u(t, x)
+    for c in (
+            ifelse(x^2 < 0.25, (x^2 - 0.25) / (x + 0.5), 0),
+            ifelse(x^2 < 0.25, (x^2 - 0.25) / (x - 0.5), 0),
+            ifelse(sin(x) < 0.5, (sin(x) - 0.5) / (x - π / 6), 0),
+            ifelse(x^2 < 2, 1 - x^2, 0),
+        )
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t, interval = (-2.0 .. 2.0))
+        @test check_evaluable(only(an.flux[1])) === nothing
+        @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    end
+    c = ifelse((x < 0.5) & (x > 0.25), x - 0.5, 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+end
+
 @testset "Shared ifelse branches have bounded jump analysis" begin
     c = x
     for i in 1:15
@@ -253,6 +315,15 @@ end
     ex, var = Symbolics.unwrap(c), Symbolics.unwrap(x)
     @test !has_jump(ex, var)
     @test (@allocated has_jump(ex, var)) < 1_000_000
+
+    for coefficient in (1 + x^2, c)
+        residual = Symbolics.unwrap(Dx(coefficient * Dx(u(t, x))))
+        sivs = [var]
+        same_expansion = isequal(expand_strong_derivatives(residual, sivs), Symbolics.expand_derivatives(residual))
+        @test same_expansion
+        reference = @allocated Symbolics.expand_derivatives(residual)
+        @test (@allocated expand_strong_derivatives(residual, sivs)) < 2reference + 1_000_000
+    end
 end
 
 @testset "Rejections" begin

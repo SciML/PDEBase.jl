@@ -103,55 +103,143 @@ function jump_depends_on(ex, x, cache)
 end
 
 is_boundary_zero(ex) = (v = unwrap_const(ex); v isa Real && iszero(v))
+is_exact_boundary_number(v) = v isa Union{Integer, Rational, AbstractFloat} && isfinite(v)
 
-function boundary_zero(g, rules)
-    value = Symbolics.substitute(g, rules; fold = Val(true))
-    return is_boundary_zero(SymbolicUtils.simplify(value; expand = true, simplify_fractions = false))
+function boundary_value(ex, rules)
+    try
+        value = Symbolics.substitute(ex, rules; fold = Val(true))
+        return unwrap_const(SymbolicUtils.simplify(value; expand = true, simplify_fractions = false))
+    catch err
+        # Trial substitution can leave the domain of a coefficient.
+        err isa Union{DomainError, DivideError} || rethrow()
+        return nothing
+    end
 end
 
-function boundary_roots(f, s)
-    coeffs, constant = Symbolics.semipolynomial_form(f, [s], 2; consts = false)
-    a = unwrap_const(get(coeffs, s^2, 0))
-    b = unwrap_const(get(coeffs, s, 0))
-    if is_boundary_zero(a)
-        depends_on(constant, s) && return nothing
-        # A nonconstant slope can vanish and introduce another component.
-        return b isa Real && isfinite(b) && !iszero(b) ? (-constant / b,) : nothing
+function unsafe_denominator(ex, rules, checked)
+    iscall(ex) || return false
+    return get!(checked, ex) do
+        op, args = operation(ex), arguments(ex)
+        if op === (/) || op === inv
+            den = last(args)
+            v = rules === nothing ? unwrap_const(den) : boundary_value(den, rules)
+            v isa Real && isfinite(v) && !iszero(v) || return true
+        end
+        return any(arg -> unsafe_denominator(arg, rules, checked), args)
     end
+end
+
+function boundary_zero(g, rules)
+    unsafe_denominator(g, rules, IdDict{typeof(g), Bool}()) && return false
+    v = boundary_value(g, rules)
+    return v isa Real && iszero(v)
+end
+
+function boundary_coefficients(f, s)
+    coeffs, constant = Symbolics.semipolynomial_form(f, [s], 2; consts = false)
+    return unwrap_const(get(coeffs, s^2, 0)), unwrap_const(get(coeffs, s, 0)), constant
+end
+
+function boundary_roots(f, s, x)
+    a, b, constant = boundary_coefficients(f, s)
     c = unwrap_const(constant)
-    all(v -> v isa Union{Integer, Rational, AbstractFloat} && isfinite(v), (a, b, c)) ||
-        return nothing
+    if is_boundary_zero(a) && !is_exact_boundary_number(c)
+        # A nonconstant slope can vanish and introduce another component.
+        return b isa Real && isfinite(b) && !iszero(b) && !depends_on(constant, s) ?
+            (-constant / b,) : nothing
+    end
+    all(is_exact_boundary_number, (a, b, c)) || return nothing
     a, b, c = Rational{BigInt}.((a, b, c))
+    iszero(a) && return iszero(b) ? nothing : (-c / b,)
     d = b^2 - 4a * c
     d < 0 && return ()
+    # A double root of the coordinate has the same comparison on either side.
+    iszero(d) && return isequal(s, x) ? () : (-b / (2a),)
     p, q = isqrt(numerator(d)), isqrt(denominator(d))
     p^2 == numerator(d) && q^2 == denominator(d) || return nothing
     r = p // q
     return ((-b - r) / (2a), (-b + r) / (2a))
 end
 
-# Every factor can supply a switching surface.
-function vanishes_where_zero(g, f, x, cache)
-    jump_depends_on(f, x, cache) || return true
-    (isequal(g, f) || isequal(g, -f)) && return true
-    if iscall(f)
-        op, args = operation(f), arguments(f)
-        op === (*) && return all(arg -> vanishes_where_zero(g, arg, x, cache), args)
-        if op === (^) && (p = unwrap_const(args[2]); p isa Integer && p > 0)
-            return vanishes_where_zero(g, args[1], x, cache)
+function fixed_boundary_condition(c, leaf, root, comparison, checked)
+    return get!(checked, c) do
+        isequal(c, comparison) && return nothing
+        iscall(c) || return (v = unwrap_const(c); v isa Bool ? v : nothing)
+        op, args = operation(c), arguments(c)
+        if op in COMPARISONS
+            lhs, rhs = args
+            f = unwrap(Num(lhs) - Num(rhs))
+            a, b, d = boundary_coefficients(f, leaf)
+            coeffs = (a, b, unwrap_const(d))
+            all(is_exact_boundary_number, coeffs) || return nothing
+            a, b, d = Rational{BigInt}.(coeffs)
+            v = (a * root + b) * root + d
+            return iszero(v) ? nothing : op(v, 0)
         end
+        op in (&, |, !, xor) || return nothing
+        values = map(arg -> fixed_boundary_condition(arg, leaf, root, comparison, checked), args)
+        op === (&) && any(isequal(false), values) && return false
+        op === (|) && any(isequal(true), values) && return true
+        return all(v -> v isa Bool, values) ? op(values...) : nothing
     end
+end
+
+function polynomial_factor(ex, checked)
+    return get!(checked, ex) do
+        if !iscall(ex)
+            v = unwrap_const(ex)
+            return !(v isa Number) || is_exact_boundary_number(v)
+        end
+        op, args = operation(ex), arguments(ex)
+        op in (+, *) && return all(arg -> polynomial_factor(arg, checked), args)
+        if op === (/)
+            d = unwrap_const(args[2])
+            return is_exact_boundary_number(d) && !iszero(d) && polynomial_factor(args[1], checked)
+        end
+        op === (^) || return false
+        exp = unwrap_const(args[2])
+        return exp isa Integer && exp >= 0 && polynomial_factor(args[1], checked)
+    end
+end
+
+function is_boundary_multiple(g, f)
+    iscall(g) || return false
+    q = SymbolicUtils.simplify_fractions(g / f)
+    polynomial_factor(q, IdDict{typeof(g), Bool}()) || return false
+    return is_boundary_zero(Symbolics.expand(g - q * f))
+end
+
+# Every factor can supply a switching surface.
+function vanishes_where_zero(f, comparison, proof)
+    (; g, x, cache, cond) = proof
+    jump_depends_on(f, x, cache) || return true
     for leaf in Symbolics.get_variables(f)
         jump_depends_on(leaf, x, cache) || continue
-        roots = boundary_roots(f, leaf)
+        roots = boundary_roots(f, leaf, x)
         roots === nothing && continue
-        all(root -> boundary_zero(g, Dict(leaf => root)), roots) && return true
+        all(roots) do root
+            if cond !== comparison && root isa Rational
+                checked = IdDict{typeof(cond), Union{Nothing, Bool}}()
+                fixed_boundary_condition(cond, leaf, root, comparison, checked) === nothing || return true
+            end
+            return boundary_zero(g, Dict(leaf => root))
+        end && return true
+    end
+    if iscall(f)
+        op, args = operation(f), arguments(f)
+        if op === (*)
+            return all(arg -> vanishes_where_zero(arg, comparison, proof), args)
+        end
+        if op === (^) && (p = unwrap_const(args[2]); p isa Integer && p > 0)
+            return vanishes_where_zero(args[1], comparison, proof)
+        end
     end
     return false
 end
 
 # Check every comparison that can switch.
-function switching_agrees(c, g, x, cache, checked)
+function switching_agrees(c, proof, checked)
+    (; g, x, cache, safe_denominators) = proof
     return get!(checked, c) do
         jump_depends_on(c, x, cache) || return true
         iscall(c) || return false
@@ -161,14 +249,17 @@ function switching_agrees(c, g, x, cache, checked)
             any(arg -> has_jump(arg, x, cache), args) && return false
             f = unwrap(Num(lhs) - Num(rhs))
             is_boundary_zero(f) && return true
-            for (from, to) in ((lhs, rhs), (rhs, lhs))
-                jump_depends_on(from, x, cache) || continue
-                boundary_zero(g, Dict(from => to)) && return true
+            if safe_denominators
+                for (from, to) in ((lhs, rhs), (rhs, lhs))
+                    jump_depends_on(from, x, cache) || continue
+                    boundary_zero(g, Dict(from => to)) && return true
+                end
             end
-            return vanishes_where_zero(g, f, x, cache)
+            return vanishes_where_zero(f, c, proof) ||
+                (safe_denominators && is_boundary_multiple(g, f))
         end
         any(f -> f === op, (&, |, !, xor)) || return false
-        return all(arg -> switching_agrees(arg, g, x, cache, checked), args)
+        return all(arg -> switching_agrees(arg, proof, checked), args)
     end
 end
 
@@ -186,7 +277,10 @@ function has_jump(c, x, cache)
             (has_jump(a, x, cache) || has_jump(b, x, cache)) && return true
             jump_depends_on(cond, x, cache) || return false
             g = unwrap(Num(a) - Num(b))
-            return !is_boundary_zero(g) && !switching_agrees(cond, g, x, cache, IdDict{typeof(x), Bool}())
+            is_boundary_zero(g) && return false
+            safe_denominators = !unsafe_denominator(g, nothing, IdDict{typeof(x), Bool}())
+            proof = (; g, x, cache, cond, safe_denominators)
+            return !switching_agrees(cond, proof, IdDict{typeof(x), Bool}())
         end
         any(f -> f === op, DISCONTINUOUS_FUNCTIONS) && return true
         return any(arg -> has_jump(arg, x, cache), args)
