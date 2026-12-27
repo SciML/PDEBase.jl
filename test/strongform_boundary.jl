@@ -539,17 +539,19 @@ PDEBase.get_time(d::BoxDisc) = d.t
     end
 
     let s2 = StateSlots(1, 2, 0), g1 = s2.G[1], g2 = s2.G[2], u = s2.U[1]
-    # Rational float coefficient (covers `/` branch in `_float_exp`)
-    f_rat = match_flux((1.0e160 / (1 + u)) * g1, (1.0e-160 / (1 + u)) * (g1 - 1), s2)
-    @test f_rat !== nothing && isequal(Symbolics.simplify(Num(f_rat) - Num(1.0e160 / (1 + u))), 0)
+        # Rational float coefficient (covers `/` branch in `_float_exp`)
+        f_rat = match_flux((1.0e160 / (1 + u)) * g1, (1.0e-160 / (1 + u)) * (g1 - 1), s2)
+        @test f_rat !== nothing && isequal(Symbolics.simplify(Num(f_rat) - Num(1.0e160 / (1 + u))), 0)
 
-    # Subnormal and near-floatmax scales (cover `|e| > 1022` steps in `_scale_pow2`)
-    @test isequal(match_flux(1.0e10 * g1, 1.0e-320 * (g1 - 1), s2), 1.0e10)
-    @test isequal(match_flux(1.0e308 * g1, 1.0e-10 * (g1 - 1), s2), 1.0e308)
+        # Subnormal and near-floatmax scales (cover `|e| > 1022` steps in `_scale_pow2`)
+        @test isequal(match_flux(1.0e10 * g1, 1.0e-320 * (g1 - 1), s2), 1.0e10)
+        @test isequal(match_flux(1.0e308 * g1, 1.0e-10 * (g1 - 1), s2), 1.0e308)
 
-    # Asymmetric multi-component mismatch (covers `δ > 0` and `e < -1022`)
-    @test match_flux(1.0e-200 * g1 + 1.0e200 * g2,
-        1.0e200 * g1 + 1.0e-200 * g2 - 1.0, s2) === nothing
+        # Asymmetric multi-component mismatch (covers `δ > 0` and `e < -1022`)
+        @test match_flux(
+            1.0e-200 * g1 + 1.0e200 * g2,
+            1.0e200 * g1 + 1.0e-200 * g2 - 1.0, s2
+        ) === nothing
+    end
+
 end
-
-end 
