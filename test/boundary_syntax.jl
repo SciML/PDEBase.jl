@@ -240,5 +240,13 @@ end
         # Over equations and conditions together a trace still counts as a dependent
         # variable; the trace-aware VariableMap must exclude it.
         @test isequal(PDEBase.get_all_depvars([eqs; bcs], u_op), [unwrap(u(t, x, y))]) broken = true
+        trace_calls = Set(unwrap.([u(t, x, y), tr, u(t, boundarypiece(rect, :right))]))
+        @test Set(PDEBase.get_all_depvars([eqs; bcs], u_op)) == trace_calls
+        mixed = [eqs; bcs; [u(0, x, y) => u(1, x, y)]]
+        @test Set(PDEBase.get_all_depvars(mixed, u_op)) ==
+            union(trace_calls, unwrap.([u(0, x, y), u(1, x, y)]))
+        @test isempty(PDEBase.get_all_depvars([t ~ x], u_op))
+        @test_throws ArgumentError PDEBase.get_all_depvars(eqs[1:0], u_op)
+        @test_throws MethodError PDEBase.get_all_depvars([tr], u_op)
     end
 end
