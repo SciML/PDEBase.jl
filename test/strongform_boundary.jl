@@ -373,6 +373,10 @@ end
         [u(0, x) ~ 0, u(t, 0) ~ 1, Dx(u(t, 0)) ~ 2]
     )
     @test_throws "both fix field 1" classify([u(0, x) ~ 0, u(t, 0) ~ 1, u(t, 0) ~ 2])
+    initial, left, duplicate = (u(0, x) ~ 0), (u(t, 0) ~ 1), (u(t, 0) ~ 2)
+    @test_throws ErrorException(
+        "boundary conditions $left on BoxFace(x, :lo) and $duplicate on BoxFace(x, :lo) both fix field 1"
+    ) classify([initial, left, duplicate])
     # periodic faces take no other condition on the field
     @test_throws "field 1 is periodic on BoxFace(x, :lo)" classify(
         [u(0, x) ~ 0, u(t, 0) ~ u(t, 1), Dx(u(t, 0)) ~ 1]
@@ -380,6 +384,10 @@ end
     @test_throws "field 1 is periodic on BoxFace(x, :hi)" classify(
         [u(0, x) ~ 0, u(t, 0) ~ u(t, 1), u(t, 1) ~ 3]
     )
+    periodic, right = (u(t, 0) ~ u(t, 1)), (u(t, 1) ~ 3)
+    @test_throws ErrorException(
+        "boundary conditions $periodic and $right on BoxFace(x, :hi) conflict: field 1 is periodic on BoxFace(x, :hi)"
+    ) classify([initial, periodic, right])
     # one condition per face is fine
     ess, nat, _ = classify([u(0, x) ~ 0, u(t, 0) ~ 1, Dx(u(t, 1)) ~ 2])
     @test length(ess) == 1 && length(nat) == 1
