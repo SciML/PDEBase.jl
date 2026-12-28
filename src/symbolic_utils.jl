@@ -24,70 +24,40 @@ This allows expressions like `Dx(u(t, boundary_value))` to work correctly.
 pde_substitute(u(t, x), Dict(x => 0))
 ```
 """
-function pde_substitute(expr, dict)
+@inline function pde_substitute(expr, dict)
     return _pde_sub(safe_unwrap(expr), _pde_sub_rules(dict), IdDict{Any, Any}())
 end
 
 _pde_sub_rules(rule::Pair) = _pde_sub_rules((rule,))
 _pde_sub_rules(rules) = Dict(safe_unwrap(k) => safe_unwrap(v) for (k, v) in rules)
 
-const _PDE_SUB_DEBUG = Ref(false)
-
 function _pde_sub(expr, dict, cache)
-    if haskey(cache, expr)
-        return cache[expr]
+    return get!(cache, expr) do
+        _pde_sub_uncached(expr, dict, cache)
     end
-    return cache[expr] = _pde_sub_uncached(expr, dict, cache)
 end
 
 function _pde_sub_uncached(expr, dict, cache)
     # Keep differentiation variables symbolic.
     expr isa Differential && return expr
-    if haskey(dict, expr)
-        value = dict[expr]
-        if _PDE_SUB_DEBUG[] && iscall(expr) && operation(expr) isa Differential
-            println("DEBUG _pde_sub: Found derivative match")
-            println("  expr: ", expr)
-            println("  returning: ", value)
+    haskey(dict, expr) && return dict[expr]
+
+    if iscall(expr)
+        op = operation(expr)
+        args = arguments(expr)
+        new_op = _pde_sub(op, dict, cache)
+        new_args = [_pde_sub(arg, dict, cache) for arg in args]
+        new_op === op && all(i -> new_args[i] === args[i], eachindex(args)) && return expr
+
+        if op isa Differential
+            derivative = op(convert(typeof(expr), only(new_args)))
+            metadata(expr) === nothing && return derivative
+            return metadata(derivative, metadata(expr))
         end
-        return value
+        return maketerm(typeof(expr), new_op, new_args, metadata(expr))
     end
 
-    iscall(expr) || return expr
-    op = operation(expr)
-    args = arguments(expr)
-    if op isa Differential
-        if _PDE_SUB_DEBUG[]
-            println("DEBUG _pde_sub: Processing Differential call (no match found in dict)")
-            println("  expr: ", expr)
-            println("  dict keys: ", collect(keys(dict)))
-        end
-        arg = only(args)
-        new_arg = _pde_sub(arg, dict, cache)
-        new_arg === arg && return expr
-        new_arg = convert(typeof(expr), new_arg)
-        while iscall(new_arg) && (inner = operation(new_arg)) isa Differential && isequal(inner.x, op.x)
-            op = Differential(op.x, op.order + inner.order)
-            new_arg = only(arguments(new_arg))
-        end
-        return maketerm(typeof(expr), op, [new_arg], metadata(expr))
-    end
-
-    new_op = _pde_sub(op, dict, cache)
-    new_args = nothing
-    for i in eachindex(args)
-        arg = args[i]
-        new_arg = _pde_sub(arg, dict, cache)
-        if new_arg !== arg
-            new_args === nothing && (new_args = collect(Any, args))
-            new_args[i] = new_arg
-        end
-    end
-    if new_args === nothing
-        new_op === op && return expr
-        return maketerm(typeof(expr), new_op, args, metadata(expr))
-    end
-    return maketerm(typeof(expr), new_op, new_args, metadata(expr))
+    return expr
 end
 
 """
@@ -280,23 +250,20 @@ eqs = [u ~ x]
 subs_alleqs!(eqs, [x => 1])
 ```
 """
-function subs_alleqs!(eqs, bcs, rules)
+subs_alleqs!(eqs, bcs, rules) = _subs_alleqs!(rules, eqs, bcs)
+subs_alleqs!(eqs, rules) = _subs_alleqs!(rules, eqs)
+
+function _subs_alleqs!(rules, batches...)
     dict = _pde_sub_rules(rules)
     cache = IdDict{Any, Any}()
-    _subs_alleqs!(eqs, dict, cache)
-    return _subs_alleqs!(bcs, dict, cache)
-end
-
-function subs_alleqs!(eqs, rules)
-    return _subs_alleqs!(eqs, _pde_sub_rules(rules), IdDict{Any, Any}())
-end
-
-function _subs_alleqs!(eqs, dict, cache)
-    return map!(eqs, eqs) do eq
-        lhs = _pde_sub(safe_unwrap(eq.lhs), dict, cache)
-        rhs = _pde_sub(safe_unwrap(eq.rhs), dict, cache)
-        return lhs ~ rhs
+    for eqs in batches
+        map!(eqs, eqs) do eq
+            lhs = _pde_sub(safe_unwrap(eq.lhs), dict, cache)
+            rhs = _pde_sub(safe_unwrap(eq.rhs), dict, cache)
+            return lhs ~ rhs
+        end
     end
+    return last(batches)
 end
 
 """
