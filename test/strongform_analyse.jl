@@ -272,6 +272,9 @@ end
             @test slot_value(an.strong[1], vals) ≈ -1.0
         end
     end
+    c = ifelse(x <= 0, ifelse(x < 0, 1, 3), 1)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
     c = ifelse(x < 0.5, ifelse(x < 0.75, x - 0.5, 2x), 0)
     an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
     @test check_evaluable(an.strong[1]) === nothing
@@ -367,6 +370,14 @@ end
     ex, var = Symbolics.unwrap(c), Symbolics.unwrap(x)
     @test !has_jump(ex, var)
     @test (@allocated has_jump(ex, var)) < 1_000_000
+
+    branch = x
+    for i in 1:14
+        branch = ifelse(y < i, branch, branch + x - i)
+    end
+    callback_branch = Symbolics.unwrap(ifelse(x^2 < 0.25, float_coefficient(x) * branch, 0))
+    @test !has_jump(callback_branch, var)
+    @test (@allocated has_jump(callback_branch, var)) < 5_000_000
 
     shared = Symbolics.unwrap(x + x^2)
     variables = Symbolics.unwrap.((x, y, x))

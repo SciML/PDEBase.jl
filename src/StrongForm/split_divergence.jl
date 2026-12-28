@@ -137,27 +137,34 @@ function boundary_float_type(ex)
 end
 
 function prepare_boundary_calls(ex, rules, float_type)
+    memo = IdDict{SymbolicUtils.BasicSymbolic, Union{Nothing, Number, SymbolicUtils.BasicSymbolic}}()
+    return prepare_boundary_calls(ex, rules, float_type, memo)
+end
+
+function prepare_boundary_calls(ex, rules, float_type, memo)
     iscall(ex) || return ex
-    op, args = operation(ex), arguments(ex)
-    children = map(arg -> prepare_boundary_calls(arg, rules, float_type), args)
-    any(isnothing, children) && return nothing
-    if op isa Function && !(op in (+, -, *, /, ^, inv, ifelse, COMPARISONS..., &, |, !, xor))
-        values = map(arg -> boundary_value(arg, rules), children)
-        if all(is_exact_boundary_number, values) && !applicable(op, values...)
-            converted = map(float_type, values)
-            all(i -> isfinite(converted[i]) && Rational{BigInt}(converted[i]) == Rational{BigInt}(values[i]), eachindex(values)) || return nothing
-            applicable(op, converted...) || return nothing
-            value = try
-                op(converted...)
-            catch err
-                err isa Union{DomainError, DivideError} || rethrow()
-                return nothing
+    return get!(memo, ex) do
+        op, args = operation(ex), arguments(ex)
+        children = map(arg -> prepare_boundary_calls(arg, rules, float_type, memo), args)
+        any(isnothing, children) && return nothing
+        if op isa Function && !(op in (+, -, *, /, ^, inv, ifelse, COMPARISONS..., &, |, !, xor))
+            values = map(arg -> boundary_value(arg, rules), children)
+            if all(is_exact_boundary_number, values) && !applicable(op, values...)
+                converted = map(float_type, values)
+                all(i -> isfinite(converted[i]) && Rational{BigInt}(converted[i]) == Rational{BigInt}(values[i]), eachindex(values)) || return nothing
+                applicable(op, converted...) || return nothing
+                value = try
+                    op(converted...)
+                catch err
+                    err isa Union{DomainError, DivideError} || rethrow()
+                    return nothing
+                end
+                return unwrap(value)
             end
-            return unwrap(value)
         end
+        all(i -> children[i] === args[i], eachindex(args)) && return ex
+        return maketerm(typeof(ex), op, children, metadata(ex))
     end
-    all(i -> children[i] === args[i], eachindex(args)) && return ex
-    return maketerm(typeof(ex), op, children, metadata(ex))
 end
 
 function unsafe_denominator(ex, rules, checked, float_type = nothing)
@@ -319,6 +326,7 @@ function switching_agrees(c, proof, checked)
             if safe_denominators
                 for (from, to) in ((lhs, rhs), (rhs, lhs))
                     jump_depends_on(from, x, cache) || continue
+                    SymbolicUtils.query(isequal(from), g) || continue
                     boundary_zero(g, Dict(from => to)) && return true
                 end
             end
