@@ -136,7 +136,7 @@ function boundary_float_type(ex)
     return nothing
 end
 
-function boundary_callback_value(op, values, float_type)
+function boundary_callback_value(op, values)
     length(values) == 1 || return nothing
     callable = typeof(op)
     allowed = Union{
@@ -148,7 +148,7 @@ function boundary_callback_value(op, values, float_type)
         typeintersect(method.sig, numeric) <: allowed || return nothing
     end
     result = nothing
-    for T in (float_type, Float16, Float32, Float64)
+    for T in (Float16, Float32, Float64)
         hasmethod(op, Tuple{T}) || continue
         converted = map(T, values)
         all(i -> isfinite(converted[i]) && Rational{BigInt}(converted[i]) == Rational{BigInt}(values[i]), eachindex(values)) || return nothing
@@ -165,21 +165,21 @@ function boundary_callback_value(op, values, float_type)
     return result
 end
 
-function prepare_boundary_calls(ex, rules, float_type)
+function prepare_boundary_calls(ex, rules)
     memo = IdDict{SymbolicUtils.BasicSymbolic, Union{Nothing, Number, SymbolicUtils.BasicSymbolic}}()
-    return prepare_boundary_calls(ex, rules, float_type, memo)
+    return prepare_boundary_calls(ex, rules, memo)
 end
 
-function prepare_boundary_calls(ex, rules, float_type, memo)
+function prepare_boundary_calls(ex, rules, memo)
     iscall(ex) || return ex
     return get!(memo, ex) do
         op, args = operation(ex), arguments(ex)
-        children = map(arg -> prepare_boundary_calls(arg, rules, float_type, memo), args)
+        children = map(arg -> prepare_boundary_calls(arg, rules, memo), args)
         any(isnothing, children) && return nothing
         if op isa Function && !(op in (+, -, *, /, ^, inv, ifelse, COMPARISONS..., &, |, !, xor))
             values = map(arg -> boundary_value(arg, rules), children)
             if all(is_exact_boundary_number, values) && !applicable(op, values...)
-                value = boundary_callback_value(op, values, float_type)
+                value = boundary_callback_value(op, values)
                 value === nothing && return nothing
                 return unwrap(value)
             end
@@ -205,7 +205,7 @@ end
 function boundary_value_for_trial(ex, rules, float_type)
     value = boundary_value(ex, rules)
     (value !== nothing || float_type === nothing) && return value
-    prepared = prepare_boundary_calls(ex, rules, float_type)
+    prepared = prepare_boundary_calls(ex, rules)
     prepared === nothing && return nothing
     return boundary_value(prepared, rules)
 end
