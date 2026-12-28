@@ -327,6 +327,14 @@ end
             @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
         end
     end
+    c = ifelse(x < 0, float_coefficient(x) + 0.25, 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t, interval = (-2.0 .. 2.0))
+    @test check_evaluable(an.strong[1]) === nothing
+    s = an.slots
+    for (xv, expected) in ((-0.5, 4.0), (0.5, 3.0))
+        vals = Dict(s.X[1] => xv, s.Ud[1] => 3.0, s.G[1] => 2.0, s.H[1] => 4.0)
+        @test slot_value(an.strong[1], vals) ≈ expected
+    end
     c = ifelse(x^2 < 0.25, mixed_float_coefficient(x), 0)
     an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
     @test check_evaluable(only(an.flux[1])) === nothing

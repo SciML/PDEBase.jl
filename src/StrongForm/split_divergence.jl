@@ -107,33 +107,21 @@ is_exact_boundary_number(v) = v isa Union{Integer, Rational, AbstractFloat} && i
 
 contains_operation(ex, op) = SymbolicUtils.query(node -> iscall(node) && operation(node) === op, ex)
 
-function boundary_value(ex, rules)
+struct BoundaryDispatch end
+
+function boundary_value(ex, rules; report_dispatch = false)
     try
         value = Symbolics.substitute(ex, rules; fold = Val(true))
         return unwrap_const(SymbolicUtils.simplify(value; expand = true, simplify_fractions = false))
     catch err
         # Trial substitution can leave the domain of a coefficient.
-        if err isa Union{DomainError, DivideError} ||
-                (
-                err isa MethodError && contains_operation(ex, err.f) &&
-                    all(v -> v isa Real, err.args) && !applicable(err.f, err.args...)
-            )
-            return nothing
+        err isa Union{DomainError, DivideError} && return nothing
+        if err isa MethodError && contains_operation(ex, err.f) &&
+                all(v -> v isa Real, err.args) && !applicable(err.f, err.args...)
+            return report_dispatch ? BoundaryDispatch() : nothing
         end
         rethrow()
     end
-end
-
-function boundary_float_type(ex)
-    if !iscall(ex)
-        v = unwrap_const(ex)
-        return v isa AbstractFloat ? typeof(v) : nothing
-    end
-    for arg in arguments(ex)
-        t = boundary_float_type(arg)
-        t === nothing || return t
-    end
-    return nothing
 end
 
 function boundary_callback_value(op, values)
@@ -189,29 +177,29 @@ function prepare_boundary_calls(ex, rules, memo)
     end
 end
 
-function unsafe_denominator(ex, rules, checked, float_type = nothing)
+function unsafe_denominator(ex, rules, checked)
     iscall(ex) || return false
     return get!(checked, ex) do
         op, args = operation(ex), arguments(ex)
         if op === (/) || op === inv
             den = last(args)
-            v = rules === nothing ? unwrap_const(den) : boundary_value_for_trial(den, rules, float_type)
+            v = rules === nothing ? unwrap_const(den) : boundary_value_for_trial(den, rules)
             v isa Real && isfinite(v) && !iszero(v) || return true
         end
-        return any(arg -> unsafe_denominator(arg, rules, checked, float_type), args)
+        return any(arg -> unsafe_denominator(arg, rules, checked), args)
     end
 end
 
-function boundary_value_for_trial(ex, rules, float_type)
-    value = boundary_value(ex, rules)
-    (value !== nothing || float_type === nothing) && return value
+function boundary_value_for_trial(ex, rules)
+    value = boundary_value(ex, rules; report_dispatch = true)
+    value isa BoundaryDispatch || return value
     prepared = prepare_boundary_calls(ex, rules)
     prepared === nothing && return nothing
     return boundary_value(prepared, rules)
 end
 
-function boundary_zero(g, rules, float_type = nothing)
-    v = boundary_value_for_trial(g, rules, float_type)
+function boundary_zero(g, rules)
+    v = boundary_value_for_trial(g, rules)
     return v isa Real && iszero(v)
 end
 
@@ -316,9 +304,8 @@ function vanishes_where_zero(f, comparison, proof)
         all(roots) do root
             is_masked_switch(cond, comparison, leaf, root, x) && return true
             rules = Dict(leaf => root)
-            float_type = boundary_float_type(comparison)
-            return (safe_denominators || !unsafe_denominator(g, rules, IdDict{typeof(g), Bool}(), float_type)) &&
-                boundary_zero(g, rules, float_type)
+            return (safe_denominators || !unsafe_denominator(g, rules, IdDict{typeof(g), Bool}())) &&
+                boundary_zero(g, rules)
         end && return true
     end
     if iscall(f)
