@@ -357,10 +357,12 @@ function switching_agrees(c, proof, checked)
                     boundary_zero(g, Dict(from => to)) && return true
                 end
             end
+            deferred_branches = shared_branches
             if safe_denominators && shared_branches
                 memo = IdDict{SymbolicUtils.BasicSymbolic, Union{Nothing, Number, SymbolicUtils.BasicSymbolic}}()
                 abstracted = abstract_boundary_branches(g, memo)
                 if abstracted === nothing
+                    deferred_branches = false
                     for (from, to) in ((lhs, rhs), (rhs, lhs))
                         jump_depends_on(from, x, cache) || continue
                         SymbolicUtils.query(isequal(from), g) && continue
@@ -371,7 +373,7 @@ function switching_agrees(c, proof, checked)
                 end
             end
             vanishes_where_zero(f, c, proof) && return true
-            if safe_denominators && shared_branches
+            if safe_denominators && deferred_branches
                 for (from, to) in ((lhs, rhs), (rhs, lhs))
                     jump_depends_on(from, x, cache) || continue
                     SymbolicUtils.query(isequal(from), g) && continue
