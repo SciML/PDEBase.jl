@@ -575,6 +575,10 @@ end
             # integers and rationals are exact, whatever their size
             sqrt(-1 - 100000000 * n[1]^2), sqrt(-1 // 10^12 - n[1]^2), asin(1 + 1 // 10^12 + x^2),
             n[2] * exp(sqrt(-1 - n[1]^2)), ifelse(sqrt(-1 - n[1]^2) > 0, 1.0, 2.0),
+            # constants of any integer type, and rationals whose powers leave Int64
+            sqrt(sum(UInt(2) .* n .^ 2) - 3), asin(2 + UInt8(200) * square), sqrt(Int8(-128) * square + Int8(127)),
+            sqrt(typemin(Int) * square), acos(2 + ((1 // 100000) * n[1]^2 + (1 // 100000) * n[2]^2)^4),
+            sqrt(-((1 // 100000) * square)^6),
         )
         @test refused(() -> on_mesh(data))
     end
@@ -589,6 +593,11 @@ end
             log(n[1]^2), log(square), log(1 - n[1]^2), log1p(-n[1]^2), log1p(-square * (1 // 2)), atanh(n[1]^2), atanh(square * (1 // 2)), atanh(-n[1]^2),
             sqrt(1 - 100000000 * n[1]^2), sqrt(100000000 * (square - 1)), sqrt(typemin(Int) + typemax(Int) * square + 1),
             asin(typemin(Int) + typemax(Int) * square),
+            sqrt(1 + UInt(2) * square), sqrt(1 + UInt8(200) * square), sqrt(128 + Int8(-128) * square),
+            log(typemax(Int) * square + typemax(Int)), sqrt((typemax(Int) * square)^3),
+            acos(((1 // 100000) * n[1]^2 + (1 // 100000) * n[2]^2)^4), sqrt(((1 // 100000) * square)^6),
+            # rounding in the precision of the constants
+            sqrt(0.9f0 - 0.6f0 * square - 0.3f0 * square),
             # the sign of a parameter is unknown, and an integer power is defined for a negative base
             sqrt(-1 - γ), sqrt(γ * n[1]), (-1 - n[1]^2)^3, abs(-1 - n[1]^2),
             # the branch may never be selected, and the derivative is defined
@@ -598,6 +607,9 @@ end
         )
         @test on_mesh(data) isa Num
     end
+    # a proof that fails proves nothing, and the data is accepted
+    @test PDEBase._if_provable(() -> throw(OverflowError("bound"))) === nothing
+    @test_throws InterruptException PDEBase._if_provable(() -> throw(InterruptException()))
     # undefined data cannot cancel between the sides
     undefined = sqrt(-1 - n[1]^2)
     @test refused(() -> slot_condition(dnE + undefined ~ undefined, Γ, ctx, s))
