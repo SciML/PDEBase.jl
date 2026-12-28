@@ -315,6 +315,12 @@ end
     end
     identity = sin(forbidden_trial(x))^2 + cos(forbidden_trial(x))^2 - 1
     @test !has_jump(Symbolics.unwrap(ifelse(x^2 < 0.25, identity, 0)), Symbolics.unwrap(x))
+    v = forbidden_trial(x) + ifelse(y < 0, 1, 2)
+    identity = sin(v)^2 + cos(v)^2 - 1
+    @test !has_jump(Symbolics.unwrap(ifelse(x^2 < 0.25, identity, 0)), Symbolics.unwrap(x))
+    v = ifelse(y < 0, sin(y)^2 + cos(y)^2, 1)
+    identity = forbidden_trial(x) * (v - 1)
+    @test !has_jump(Symbolics.unwrap(ifelse(x^2 < 0.25, identity, 0)), Symbolics.unwrap(x))
     c = ifelse(3x < 1.0, float_coefficient(x), 0)
     an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
     @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])

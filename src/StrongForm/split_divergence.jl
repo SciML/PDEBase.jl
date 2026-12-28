@@ -311,6 +311,32 @@ function vanishes_where_zero(f, comparison, proof)
     return false
 end
 
+function abstract_boundary_branches(ex, memo)
+    iscall(ex) || return ex
+    return get!(memo, ex) do
+        op, args = operation(ex), arguments(ex)
+        if op === ifelse
+            typ = SymbolicUtils.symtype(ex)
+            (typ <: Real && typ !== Bool) || return nothing
+            a = abstract_boundary_branches(args[2], memo)
+            b = abstract_boundary_branches(args[3], memo)
+            (a === nothing || b === nothing) && return nothing
+            a = SymbolicUtils.simplify(a; expand = true, simplify_fractions = false)
+            b = SymbolicUtils.simplify(b; expand = true, simplify_fractions = false)
+            isequal(a, b) && return a
+            cond = abstract_boundary_branches(args[1], memo)
+            cond === nothing && return nothing
+            cond = unwrap_const(SymbolicUtils.simplify(cond; expand = true, simplify_fractions = false))
+            cond isa Bool && return cond ? a : b
+            return unwrap(Symbolics.variable(gensym(:branch)))
+        end
+        children = map(arg -> abstract_boundary_branches(arg, memo), args)
+        any(isnothing, children) && return nothing
+        all(i -> children[i] === args[i], eachindex(args)) && return ex
+        return maketerm(typeof(ex), op, children, metadata(ex))
+    end
+end
+
 # Check every comparison that can switch.
 function switching_agrees(c, proof, checked)
     (; g, x, cache, safe_denominators) = proof
@@ -329,6 +355,19 @@ function switching_agrees(c, proof, checked)
                     jump_depends_on(from, x, cache) || continue
                     (shared_branches && !SymbolicUtils.query(isequal(from), g)) && continue
                     boundary_zero(g, Dict(from => to)) && return true
+                end
+            end
+            if safe_denominators && shared_branches
+                memo = IdDict{SymbolicUtils.BasicSymbolic, Union{Nothing, Number, SymbolicUtils.BasicSymbolic}}()
+                abstracted = abstract_boundary_branches(g, memo)
+                if abstracted === nothing
+                    for (from, to) in ((lhs, rhs), (rhs, lhs))
+                        jump_depends_on(from, x, cache) || continue
+                        SymbolicUtils.query(isequal(from), g) && continue
+                        boundary_zero(g, Dict(from => to)) && return true
+                    end
+                else
+                    boundary_zero(abstracted, Dict()) && return true
                 end
             end
             vanishes_where_zero(f, c, proof) && return true
