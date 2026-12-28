@@ -38,6 +38,9 @@ float_coefficient(x::Float64) = x^2 - 0.25
 @register_symbolic float_coefficient(x)
 @register_derivative float_coefficient(x) 1 2x
 
+forbidden_trial(x::Float64) = error("unexpected trial evaluation")
+@register_symbolic forbidden_trial(x)
+
 @parameters k
 @variables t x y
 @variables u(..) w(..) a(..)
@@ -236,6 +239,14 @@ end
         xv -> min(2 * (xv^2 + 0.5^2 - 1), 0), xv -> xv^2 + 0.5^2 < 1 ? 4xv : 0,
         (0.3, 0.9); ivs = [t, x, y], U = U, y0 = 0.5
     )
+    check_continuous(
+        ifelse(x^2 < 2, sin(y)^2 + cos(y)^2 - 1, 0),
+        _ -> 0, _ -> 0, (0.5, 2.0); ivs = [t, x, y], U = U
+    )
+    check_continuous(
+        ifelse(x^2 < 2, sin(ifelse(y < 0, 1, 2))^2 + cos(ifelse(y < 0, 1, 2))^2 - 1, 0),
+        _ -> 0, _ -> 0, (0.5, 2.0); ivs = [t, x, y], U = U
+    )
     # Equal branches.
     check_continuous(ifelse(x < 0.5, 1 + x^2, 1 + x^2), xv -> 1 + xv^2, xv -> 2xv, (0.2, 0.8))
     # A condition on another coordinate: the coefficient does not jump in x.
@@ -302,6 +313,8 @@ end
             @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
         end
     end
+    identity = sin(forbidden_trial(x))^2 + cos(forbidden_trial(x))^2 - 1
+    @test !has_jump(Symbolics.unwrap(ifelse(x^2 < 0.25, identity, 0)), Symbolics.unwrap(x))
     c = ifelse(3x < 1.0, float_coefficient(x), 0)
     an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
     @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])

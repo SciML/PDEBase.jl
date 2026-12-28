@@ -323,15 +323,23 @@ function switching_agrees(c, proof, checked)
             any(arg -> has_jump(arg, x, cache), args) && return false
             f = unwrap(Num(lhs) - Num(rhs))
             is_boundary_zero(f) && return true
+            shared_branches = SymbolicUtils.query(node -> iscall(node) && operation(node) === ifelse, g)
             if safe_denominators
                 for (from, to) in ((lhs, rhs), (rhs, lhs))
                     jump_depends_on(from, x, cache) || continue
-                    SymbolicUtils.query(isequal(from), g) || continue
+                    (shared_branches && !SymbolicUtils.query(isequal(from), g)) && continue
                     boundary_zero(g, Dict(from => to)) && return true
                 end
             end
-            return vanishes_where_zero(f, c, proof) ||
-                (safe_denominators && is_boundary_multiple(g, f))
+            vanishes_where_zero(f, c, proof) && return true
+            if safe_denominators && shared_branches
+                for (from, to) in ((lhs, rhs), (rhs, lhs))
+                    jump_depends_on(from, x, cache) || continue
+                    SymbolicUtils.query(isequal(from), g) && continue
+                    boundary_zero(g, Dict(from => to)) && return true
+                end
+            end
+            return safe_denominators && is_boundary_multiple(g, f)
         end
         any(f -> f === op, (&, |, !, xor)) || return false
         return all(arg -> switching_agrees(arg, proof, checked), args)
