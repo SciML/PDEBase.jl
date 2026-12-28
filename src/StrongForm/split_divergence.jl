@@ -136,6 +136,35 @@ function boundary_float_type(ex)
     return nothing
 end
 
+function boundary_callback_value(op, values, float_type)
+    length(values) == 1 || return nothing
+    callable = typeof(op)
+    allowed = Union{
+        Tuple{callable, Num}, Tuple{callable, Float16}, Tuple{callable, Float32},
+        Tuple{callable, Float64},
+    }
+    numeric = Tuple{callable, Real}
+    for method in methods(op)
+        typeintersect(method.sig, numeric) <: allowed || return nothing
+    end
+    result = nothing
+    for T in (float_type, Float16, Float32, Float64)
+        hasmethod(op, Tuple{T}) || continue
+        converted = map(T, values)
+        all(i -> isfinite(converted[i]) && Rational{BigInt}(converted[i]) == Rational{BigInt}(values[i]), eachindex(values)) || return nothing
+        value = try
+            op(converted...)
+        catch err
+            err isa Union{DomainError, DivideError} || rethrow()
+            return nothing
+        end
+        is_exact_boundary_number(value) || return nothing
+        result === nothing || value == result || return nothing
+        result = value
+    end
+    return result
+end
+
 function prepare_boundary_calls(ex, rules, float_type)
     memo = IdDict{SymbolicUtils.BasicSymbolic, Union{Nothing, Number, SymbolicUtils.BasicSymbolic}}()
     return prepare_boundary_calls(ex, rules, float_type, memo)
@@ -150,15 +179,8 @@ function prepare_boundary_calls(ex, rules, float_type, memo)
         if op isa Function && !(op in (+, -, *, /, ^, inv, ifelse, COMPARISONS..., &, |, !, xor))
             values = map(arg -> boundary_value(arg, rules), children)
             if all(is_exact_boundary_number, values) && !applicable(op, values...)
-                converted = map(float_type, values)
-                all(i -> isfinite(converted[i]) && Rational{BigInt}(converted[i]) == Rational{BigInt}(values[i]), eachindex(values)) || return nothing
-                applicable(op, converted...) || return nothing
-                value = try
-                    op(converted...)
-                catch err
-                    err isa Union{DomainError, DivideError} || rethrow()
-                    return nothing
-                end
+                value = boundary_callback_value(op, values, float_type)
+                value === nothing && return nothing
                 return unwrap(value)
             end
         end

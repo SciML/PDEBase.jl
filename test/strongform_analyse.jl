@@ -38,6 +38,20 @@ float_coefficient(x::Float64) = x^2 - 0.25
 @register_symbolic float_coefficient(x)
 @register_derivative float_coefficient(x) 1 2x
 
+mixed_float_coefficient(x::Float64) = x^2 - 0.25
+mixed_float_coefficient(x::Float32) = x^2 + 0.75f0
+@register_symbolic mixed_float_coefficient(x)
+@register_derivative mixed_float_coefficient(x) 1 2x
+
+uniform_float_coefficient(x::Float64) = x^2 - 0.25
+uniform_float_coefficient(x::Float32) = x^2 - 0.25f0
+@register_symbolic uniform_float_coefficient(x)
+@register_derivative uniform_float_coefficient(x) 1 2x
+
+float32_coefficient(x::Float32) = x^2 - 0.25f0
+@register_symbolic float32_coefficient(x)
+@register_derivative float32_coefficient(x) 1 2x
+
 forbidden_trial(x::Float64) = error("unexpected trial evaluation")
 @register_symbolic forbidden_trial(x)
 
@@ -311,6 +325,28 @@ end
             end
         else
             @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+        end
+    end
+    c = ifelse(x^2 < 0.25, mixed_float_coefficient(x), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test check_evaluable(only(an.flux[1])) === nothing
+    s = an.slots
+    @test slot_value(only(an.flux[1]), Dict(s.X[1] => 0.25f0, s.G[1] => 1.0f0)) == -0.8125
+    @test slot_value(only(an.flux[1]), Dict(s.X[1] => 0.75f0, s.G[1] => 1.0f0)) == 0
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    for (callback, points) in (
+            (uniform_float_coefficient, (0.25, 0.25f0, 0.75)),
+            (float32_coefficient, (0.25f0, 0.75f0)),
+        )
+        c = ifelse(x^2 < 0.25, callback(x), 0)
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+        @test check_evaluable(an.strong[1]) === nothing
+        s = an.slots
+        for xv in points
+            T = typeof(xv)
+            vals = Dict(s.X[1] => xv, s.Ud[1] => T(3), s.G[1] => T(2), s.H[1] => T(4))
+            expected = xv < 0.5 ? 2.75 : 3.0
+            @test slot_value(an.strong[1], vals) ≈ expected
         end
     end
     identity = sin(forbidden_trial(x))^2 + cos(forbidden_trial(x))^2 - 1
