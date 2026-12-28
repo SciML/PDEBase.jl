@@ -105,32 +105,84 @@ end
 is_boundary_zero(ex) = (v = unwrap_const(ex); v isa Real && iszero(v))
 is_exact_boundary_number(v) = v isa Union{Integer, Rational, AbstractFloat} && isfinite(v)
 
+contains_operation(ex, op) = iscall(ex) &&
+    (operation(ex) === op || any(arg -> contains_operation(arg, op), arguments(ex)))
+
 function boundary_value(ex, rules)
     try
         value = Symbolics.substitute(ex, rules; fold = Val(true))
         return unwrap_const(SymbolicUtils.simplify(value; expand = true, simplify_fractions = false))
     catch err
         # Trial substitution can leave the domain of a coefficient.
-        err isa Union{DomainError, DivideError} || rethrow()
-        return nothing
+        if err isa Union{DomainError, DivideError} ||
+                (
+                err isa MethodError && contains_operation(ex, err.f) &&
+                    all(v -> v isa Real, err.args) && !applicable(err.f, err.args...)
+            )
+            return nothing
+        end
+        rethrow()
     end
 end
 
-function unsafe_denominator(ex, rules, checked)
+function boundary_float_type(ex)
+    if !iscall(ex)
+        v = unwrap_const(ex)
+        return v isa AbstractFloat ? typeof(v) : nothing
+    end
+    for arg in arguments(ex)
+        t = boundary_float_type(arg)
+        t === nothing || return t
+    end
+    return nothing
+end
+
+function prepare_boundary_calls(ex, rules, float_type)
+    iscall(ex) || return ex
+    op, args = operation(ex), arguments(ex)
+    children = map(arg -> prepare_boundary_calls(arg, rules, float_type), args)
+    any(isnothing, children) && return nothing
+    if op isa Function && !(op in (+, -, *, /, ^, inv, ifelse, COMPARISONS..., &, |, !, xor))
+        values = map(arg -> boundary_value(arg, rules), children)
+        if all(is_exact_boundary_number, values) && !applicable(op, values...)
+            converted = map(float_type, values)
+            all(i -> isfinite(converted[i]) && Rational{BigInt}(converted[i]) == Rational{BigInt}(values[i]), eachindex(values)) || return nothing
+            applicable(op, converted...) || return nothing
+            value = try
+                op(converted...)
+            catch err
+                err isa Union{DomainError, DivideError} || rethrow()
+                return nothing
+            end
+            return unwrap(value)
+        end
+    end
+    all(i -> children[i] === args[i], eachindex(args)) && return ex
+    return maketerm(typeof(ex), op, children, metadata(ex))
+end
+
+function unsafe_denominator(ex, rules, checked, float_type = nothing)
     iscall(ex) || return false
     return get!(checked, ex) do
         op, args = operation(ex), arguments(ex)
         if op === (/) || op === inv
             den = last(args)
-            v = rules === nothing ? unwrap_const(den) : boundary_value(den, rules)
+            v = rules === nothing ? unwrap_const(den) : boundary_value_for_trial(den, rules, float_type)
             v isa Real && isfinite(v) && !iszero(v) || return true
         end
-        return any(arg -> unsafe_denominator(arg, rules, checked), args)
+        return any(arg -> unsafe_denominator(arg, rules, checked, float_type), args)
     end
 end
 
-function boundary_zero(g, rules)
-    v = boundary_value(g, rules)
+function boundary_value_for_trial(ex, rules, float_type)
+    float_type === nothing && return boundary_value(ex, rules)
+    prepared = prepare_boundary_calls(ex, rules, float_type)
+    prepared === nothing && return nothing
+    return boundary_value(prepared, rules)
+end
+
+function boundary_zero(g, rules, float_type = nothing)
+    v = boundary_value_for_trial(g, rules, float_type)
     return v isa Real && iszero(v)
 end
 
@@ -235,8 +287,9 @@ function vanishes_where_zero(f, comparison, proof)
         all(roots) do root
             is_masked_switch(cond, comparison, leaf, root, x) && return true
             rules = Dict(leaf => root)
-            return (safe_denominators || !unsafe_denominator(g, rules, IdDict{typeof(g), Bool}())) &&
-                boundary_zero(g, rules)
+            float_type = boundary_float_type(comparison)
+            return (safe_denominators || !unsafe_denominator(g, rules, IdDict{typeof(g), Bool}(), float_type)) &&
+                boundary_zero(g, rules, float_type)
         end && return true
     end
     if iscall(f)
@@ -277,9 +330,81 @@ function switching_agrees(c, proof, checked)
     end
 end
 
+const BoundaryInterval = Tuple{Union{Nothing, Rational{BigInt}}, Bool, Union{Nothing, Rational{BigInt}}, Bool}
+
+function intersect_boundary_interval(a::BoundaryInterval, b::BoundaryInterval)
+    lower_a, lower_closed_a, upper_a, upper_closed_a = a
+    lower_b, lower_closed_b, upper_b, upper_closed_b = b
+    lo, lc = if lower_a === nothing || (lower_b !== nothing && lower_b > lower_a)
+        lower_b, lower_closed_b
+    elseif lower_b === nothing || lower_a > lower_b
+        lower_a, lower_closed_a
+    else
+        lower_a, lower_closed_a && lower_closed_b
+    end
+    hi, hc = if upper_a === nothing || (upper_b !== nothing && upper_b < upper_a)
+        upper_b, upper_closed_b
+    elseif upper_b === nothing || upper_a < upper_b
+        upper_a, upper_closed_a
+    else
+        upper_a, upper_closed_a && upper_closed_b
+    end
+    return (lo, lc, hi, hc)
+end
+
+function empty_boundary_interval(interval::BoundaryInterval)
+    lo, lc, hi, hc = interval
+    return lo !== nothing && hi !== nothing && (lo > hi || (lo == hi && !(lc && hc)))
+end
+
+function restrict_boundary_interval(interval::BoundaryInterval, cond, x, selected::Bool)
+    iscall(cond) || return interval
+    op, args = operation(cond), arguments(cond)
+    op in (<, <=, >, >=) || return interval
+    f = unwrap(Num(args[1]) - Num(args[2]))
+    a, b, constant = boundary_coefficients(f, x)
+    c = unwrap_const(constant)
+    is_boundary_zero(a) && is_exact_boundary_number(b) && is_exact_boundary_number(c) || return interval
+    iszero(b) && return interval
+    root = -Rational{BigInt}(c) / Rational{BigInt}(b)
+    upper = (op in (<, <=)) == (b > 0)
+    closed = op in (<=, >=)
+    if !selected
+        upper = !upper
+        closed = !closed
+    end
+    constraint = upper ? (nothing, false, root, closed) : (root, closed, nothing, false)
+    return intersect_boundary_interval(interval, constraint)
+end
+
+function simplify_masked_branches(c, x, interval::BoundaryInterval, memo)
+    iscall(c) || return c
+    return get!(memo, (c, interval)) do
+        op, args = operation(c), arguments(c)
+        if op === ifelse
+            cond, a, b = args
+            yes = restrict_boundary_interval(interval, cond, x, true)
+            no = restrict_boundary_interval(interval, cond, x, false)
+            empty_boundary_interval(yes) && return simplify_masked_branches(b, x, no, memo)
+            empty_boundary_interval(no) && return simplify_masked_branches(a, x, yes, memo)
+            aa = simplify_masked_branches(a, x, yes, memo)
+            bb = simplify_masked_branches(b, x, no, memo)
+            aa === a && bb === b && return c
+            return maketerm(typeof(c), op, [cond, aa, bb], metadata(c))
+        end
+        children = map(arg -> simplify_masked_branches(arg, x, interval, memo), args)
+        all(i -> children[i] === args[i], eachindex(args)) && return c
+        return maketerm(typeof(c), op, children, metadata(c))
+    end
+end
+
 function has_jump(c, x)
     cache = (; dependencies = IdDict{typeof(x), Bool}(), jumps = IdDict{typeof(x), Bool}())
-    return has_jump(c, x, cache)
+    has_jump(c, x, cache) || return false
+    interval = (nothing, false, nothing, false)
+    memo = Dict{Tuple{typeof(x), BoundaryInterval}, typeof(x)}()
+    simplified = simplify_masked_branches(c, x, interval, memo)
+    return simplified === c || has_jump(simplified, x, cache)
 end
 
 function has_jump(c, x, cache)

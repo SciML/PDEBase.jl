@@ -34,6 +34,10 @@ same(a, b) = isequal(Symbolics.expand(Num(a) - Num(b)), Num(0))
 opaque_coefficient(x) = 1 + x^2
 @register_symbolic opaque_coefficient(x)
 
+float_coefficient(x::Float64) = x^2 - 0.25
+@register_symbolic float_coefficient(x)
+@register_derivative float_coefficient(x) 1 2x
+
 @parameters k
 @variables t x y
 @variables u(..) w(..) a(..)
@@ -254,6 +258,52 @@ end
     @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
 end
 
+@testset "Masked nested switches and registered coefficients" begin
+    U1 = u(t, x)
+    for c in (
+            ifelse(x < 0, ifelse(x < 0, 1, 3), 1),
+            ifelse(x < 0, 1, ifelse(x < 0, 3, 1)),
+        )
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t, interval = (-2.0 .. 2.0))
+        @test check_evaluable(an.strong[1]) === nothing
+        s = an.slots
+        for xv in (-1.0, 0.0, 1.0)
+            vals = Dict(s.X[1] => xv, s.Ud[1] => 3.0, s.G[1] => 2.0, s.H[1] => 4.0)
+            @test slot_value(an.strong[1], vals) ≈ -1.0
+        end
+    end
+    c = ifelse(x < 0.5, ifelse(x < 0.75, x - 0.5, 2x), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test check_evaluable(an.strong[1]) === nothing
+    s = an.slots
+    for (xv, expected) in ((0.2, 2.2), (0.6, 3.0), (0.8, 3.0))
+        vals = Dict(s.X[1] => xv, s.Ud[1] => 3.0, s.G[1] => 2.0, s.H[1] => 4.0)
+        @test slot_value(an.strong[1], vals) ≈ expected
+    end
+    c = ifelse(x < 0.5, ifelse(x < 0.25, x - 0.5, 2x), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+
+    for (offset, continuous) in ((0, true), (1, false))
+        c = ifelse(x^2 < 0.25, float_coefficient(x) + offset, 0)
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+        @test check_evaluable(only(an.flux[1])) === nothing
+        if continuous
+            @test check_evaluable(an.strong[1]) === nothing
+            s = an.slots
+            for (xv, expected) in ((0.25, 2.75), (0.75, 3.0))
+                vals = Dict(s.X[1] => xv, s.Ud[1] => 3.0, s.G[1] => 2.0, s.H[1] => 4.0)
+                @test slot_value(an.strong[1], vals) ≈ expected
+            end
+        else
+            @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+        end
+    end
+    c = ifelse(3x < 1.0, float_coefficient(x), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+end
+
 @testset "Continuity must hold at every switching root" begin
     U1 = u(t, x)
     c = ifelse(x * U1 < 0, U1, 2U1)
@@ -318,11 +368,20 @@ end
     @test !has_jump(ex, var)
     @test (@allocated has_jump(ex, var)) < 1_000_000
 
+    shared = Symbolics.unwrap(x + x^2)
+    variables = Symbolics.unwrap.((x, y, x))
+    dependencies = map(variables) do variable
+        cache = (; dependencies = IdDict{typeof(variable), Bool}())
+        PDEBase.StrongForm.jump_depends_on(shared, variable, cache)
+    end
+    @test dependencies == (true, false, true)
+
     for coefficient in (1 + x^2, c)
         residual = Symbolics.unwrap(Dx(coefficient * Dx(u(t, x))))
         sivs = [var]
         same_expansion = isequal(expand_strong_derivatives(residual, sivs), Symbolics.expand_derivatives(residual))
         @test same_expansion
+        @test isequal(expand_strong_derivatives(residual, sivs), expand_strong_derivatives(residual, sivs))
         reference = @allocated Symbolics.expand_derivatives(residual)
         @test (@allocated expand_strong_derivatives(residual, sivs)) < 2reference + 1_000_000
     end
