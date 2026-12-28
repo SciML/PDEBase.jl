@@ -105,8 +105,7 @@ end
 is_boundary_zero(ex) = (v = unwrap_const(ex); v isa Real && iszero(v))
 is_exact_boundary_number(v) = v isa Union{Integer, Rational, AbstractFloat} && isfinite(v)
 
-contains_operation(ex, op) = iscall(ex) &&
-    (operation(ex) === op || any(arg -> contains_operation(arg, op), arguments(ex)))
+contains_operation(ex, op) = SymbolicUtils.query(node -> iscall(node) && operation(node) === op, ex)
 
 function boundary_value(ex, rules)
     try
@@ -175,7 +174,8 @@ function unsafe_denominator(ex, rules, checked, float_type = nothing)
 end
 
 function boundary_value_for_trial(ex, rules, float_type)
-    float_type === nothing && return boundary_value(ex, rules)
+    value = boundary_value(ex, rules)
+    (value !== nothing || float_type === nothing) && return value
     prepared = prepare_boundary_calls(ex, rules, float_type)
     prepared === nothing && return nothing
     return boundary_value(prepared, rules)
