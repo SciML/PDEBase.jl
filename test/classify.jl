@@ -445,3 +445,16 @@ end
     @test_throws ArgumentError assert_no_traces(substitute_traces(2 * nl[1], Dict(unwrap(nl[2]) => 0)))
     @test assert_no_traces(substitute_traces(2 * nl[1], rules)) == -2
 end
+
+@testset "pretty printing of classifier classes" begin
+    @test repr(Free(unwrap(t))) == "Free(t)"
+    @test repr(BoxFace(unwrap(x), :lo)) == "BoxFace(x, :lo)"
+    @test repr(Piece(Γ_left)) == "Piece($(Γ_left))"
+    @test repr(Interior()) == "Interior()"
+    cc = classify_condition(v, u(t, 0, y) ~ 0)
+    @test cc isa ConditionClass
+    @test repr(cc) == "ConditionClass(:$(cc.kind), $(cc.locations))"
+    @test repr(PDEBase.Essential()) == "Essential()"
+    @test repr(PDEBase.Natural()) == "Natural()"
+    @test repr(PDEBase.Robin()) == "Robin()"
+end
