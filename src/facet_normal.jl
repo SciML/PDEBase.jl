@@ -174,24 +174,6 @@ const _REAL_DOMAINS = Dict{Any, Tuple{Int, Union{Int, Nothing}, Bool}}(
     atanh => (-1, 1, true),
 )
 
-function _constants!(constants, ex)
-    ex = safe_unwrap(ex)
-    c = unwrap_const(ex)
-    c isa Number && return push!(constants, c)
-    iscall(ex) && foreach(a -> _constants!(constants, a), arguments(ex))
-    return constants
-end
-
-# `c` as an exact number, or `nothing` if it may be a rounded one: a machine float counts only as a small integer.
-_exact_constant(c) = nothing
-_exact_constant(c::Integer) = BigInt(c)
-_exact_constant(c::Rational) = iszero(denominator(c)) ? nothing : Rational{BigInt}(c)
-_exact_constant(c::Union{Float16, Float32, Float64}) =
-    isinteger(c) && abs(c) < maxintfloat(typeof(c)) ? BigInt(c) : nothing
-
-# The operations `_normal_lower_bound` reads. Any other could decide on a rounded value once face values go in.
-const _BOUND_OPERATIONS = (+, *, /, ^, abs, exp, log)
-
 # The operations the data-domain check looks through: each is defined only where all its arguments are. Any other,
 # as a derivative or an integral, can be defined where its argument is not.
 const _STRICT_OPERATIONS = (
@@ -199,63 +181,51 @@ const _STRICT_OPERATIONS = (
     log, log2, log10, log1p, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, acosh, atanh,
 )
 
-# The largest power an exact proof takes, nested powers multiplied: exact powers grow with their exponent.
-const _MAX_PROOF_EXPONENT = 64
-
-# `ex` with every constant exact, to be done before any arithmetic on it. Throws if that cannot be done, or if `ex`
-# raises to a higher power than `_MAX_PROOF_EXPONENT`; `degree` is that of the powers around `ex`.
-function _exact(ex, degree = 1)
+# `(s, m)` with `s * ex >= m >= 0`, or `nothing` if the signs do not show it. `rules` holds the facet normals that
+# have values. Constants are integers and only terms of one sign are added, so rounding, which is monotone, keeps the
+# bound in any float precision. `m` is capped at 2, which is enough for the domain ends.
+function _sign_bound(ex, rules)
     ex = safe_unwrap(ex)
+    if _is_facet_normal(ex)
+        value = get(rules, ex, nothing)
+        return value === nothing ? nothing : (value < 0 ? -1 : 1, iszero(value) ? 0 : 1)
+    end
     c = unwrap_const(ex)
-    c isa Number && return something(_exact_constant(c))
-    iscall(ex) && !_is_facet_normal(ex) && operation(ex) !== getindex || return ex
-    operation(ex) in _BOUND_OPERATIONS || throw(ArgumentError("no exact bound for $(operation(ex))"))
+    c isa Integer && return (c < 0 ? -1 : 1, c < -1 || c > 1 ? 2 : Int(!iszero(c)))
+    c isa Number && return nothing
+    iscall(ex) || return nothing
     op, args = operation(ex), arguments(ex)
-    inner_degree = degree
+    op === abs && return (1, 0)
     if op === (^)
         e = unwrap_const(safe_unwrap(args[2]))
-        # two comparisons, as `abs(typemin(Int))` is negative
-        e isa Real && -_MAX_PROOF_EXPONENT <= e <= _MAX_PROOF_EXPONENT && (inner_degree *= max(abs(e), 1)) <= _MAX_PROOF_EXPONENT ||
-            throw(ArgumentError("no exact bound for a power above $_MAX_PROOF_EXPONENT"))
+        e isa Integer && e > 0 || return nothing
+        base = _sign_bound(args[1], rules)
+        # an even power of a real is nonnegative whatever the base
+        base === nothing && return iseven(e) && SymbolicUtils.symtype(safe_unwrap(args[1])) <: Real ? (1, 0) : nothing
+        return (iseven(e) ? 1 : base[1], min(base[2]^Int(min(e, 2)), 2))
     end
-    return maketerm(typeof(ex), op, map(a -> _exact(a, inner_degree), args), metadata(ex))
-end
-
-# `f()`, or `nothing` if it throws: a proof that cannot be run proves nothing.
-function _if_provable(f)
-    return try
-        f()
-    catch e
-        e isa InterruptException && rethrow()
-        nothing
-    end
+    op === (+) || op === (*) || return nothing
+    bounds = map(a -> _sign_bound(a, rules), args)
+    any(isnothing, bounds) && return nothing
+    op === (*) && return (prod(first, bounds), min(prod(last, bounds), 2))
+    allequal(map(first, bounds)) || return nothing
+    return (first(first(bounds)), min(sum(last, bounds), 2))
 end
 
 """
-Throw an `ArgumentError` if a written side of the condition `label` applies a function where it has no finite real value
-for every unit normal and every value of the real `coordinates`, as `sqrt(-1 - n[1]^2)`.
-`rules` holds the numeric normal and the face coordinate on a box face and is empty on any other piece. The
-facets of such a piece are not known here, so `log(n[1])`, which is defined where `n[1] > 0`, is accepted.
-Only exact arithmetic proves anything: with any other constant, or a power above `_MAX_PROOF_EXPONENT`, the data is
-accepted. A function is looked for only through the operations of `_STRICT_OPERATIONS` and the guard of `ifelse`.
+Throw an `ArgumentError` if a written side of the condition `label` applies a function where its argument is, by sign
+alone, outside the real domain for all values of the coordinates, as `sqrt(-1 - n[1]^2)`. `rules` holds the numeric
+facet normal on a box face and is empty on any other piece. The face coordinate stays unknown, and no identity of the
+unit normal is used: either would rest on a cancellation that floating-point evaluation need not reproduce. A function
+is looked for only through the operations of `_STRICT_OPERATIONS` and the guard of `ifelse`.
 """
-function _check_data_domains(sides, rules, coordinates, label)
-    # every facet normal of a condition is that of one piece
-    n = normal(operation(first(foldl(_normal_terms!, sides; init = Any[]))).piece)
-    # a face value that is not exact stays a symbol, and a proof then covers all its values
-    exact_rules = Dict{Any, Any}(key => _exact_constant(value) for (key, value) in rules)
-    filter!(rule -> last(rule) !== nothing, exact_rules)
-    # is `ex` above `limit`, or with `open` at least `limit`, everywhere?
-    function exceeds(ex, limit, open)
-        bound = StrongForm._normal_lower_bound(ex, n, coordinates)
-        return bound !== nothing && (bound > limit || open && bound == limit)
-    end
-    # is the argument `a` outside the domain `(lo, hi, open)` everywhere?
+function _check_data_domains(sides, rules, label)
     function outside(a, (lo, hi, open))
-        arg = Symbolics.substitute(Num(_exact(a)), exact_rules)
-        # putting in the face values can itself round, as `exp(x)` does
-        all(c -> c isa Union{Integer, Rational} && isfinite(c), _constants!(Number[], arg)) || return false
-        return exceeds(-arg, -lo, open) || hi !== nothing && exceeds(arg, hi, open)
+        bound = _sign_bound(a, rules)
+        bound === nothing && return false
+        s, m = bound
+        s < 0 && return -m < lo || open && -m == lo
+        return hi !== nothing && (m > hi || open && m == hi)
     end
     function walk(ex)
         ex = safe_unwrap(ex)
@@ -269,9 +239,8 @@ function _check_data_domains(sides, rules, coordinates, label)
         exponent = op === (^) ? unwrap_const(safe_unwrap(args[2])) : nothing
         fractional = exponent isa Rational && denominator(exponent) > 1
         domain = fractional ? (0, nothing, false) : get(_REAL_DOMAINS, op, nothing)
-        domain === nothing && return nothing
-        _if_provable(() -> outside(args[1], domain)) === true &&
-            throw(ArgumentError("the condition $label is undefined for every value of its facet normal and coordinates: $(Symbolics.wrap(ex)) has no finite real value"))
+        domain !== nothing && outside(args[1], domain) &&
+            throw(ArgumentError(lazy"the condition $label is undefined for every value of its facet normal and coordinates: $(Symbolics.wrap(ex)) has no finite real value"))
         return nothing
     end
     foreach(walk, sides)

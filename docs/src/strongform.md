@@ -29,7 +29,7 @@ PDEBase.StrongForm.slot_volume
 PDEBase.StrongForm.check_evaluable
 ```
 
-## Boundary conditions
+## [Boundary conditions](@id strongform-boundary-conditions)
 
 `analyse` classifies each spatial boundary condition of the `parse_bcs` boundary map as
 essential (`u_f = g`), natural (the facet flux `Φ` of the one equation whose conormal flux the
@@ -59,15 +59,17 @@ unit normal: `(1 + n[1]^2) * NormalDerivative(Γ)(u(t, Γ)) ~ 0` is accepted, wh
 `n[1] == 0`. A side that divides by zero is an error too: on a box face with the numeric normal and
 the face coordinate put in, on any other piece when the denominator holds the normal and is not
 provably nonzero. The proof is conservative and can refuse a valid expression, such as
-`1 + n[1] + n[1]^2`. Data that applies a function such as `sqrt`, `log` or `acos` where it has no finite real value for
-any unit normal and any coordinate value, such as `sqrt(-1 - n[1]^2)` or `log(-n[1]^2)`, is an error as well.
-This check refuses only what it can prove, and it proves only with exact arithmetic: the constants of the
-argument, its exponents included, must be integers, rationals, or `Float64`, `Float32` or `Float16` values that are
-small whole numbers. With any other constant, such as `1.5`, a `BigFloat`, `π` or `Inf`, the data is accepted, so
-`sqrt(-1.5 - n[1]^2)` passes here; write `-3 // 2` to have it checked. It accepts `log(n[1])` on a piece that is not a
-box face, because the normals of its facets are not known here; it is up to the backend to evaluate it where it is
-defined. It does not look into the branches of an `ifelse`, nor into a derivative of data, such as
-`Dx(sqrt(-1 - x^2))`. `match_flux` and
+`1 + n[1] + n[1]^2`.
+
+Data that applies a function such as `sqrt`, `log` or `acos` outside its real domain can be an error as well, as
+`sqrt(-1 - n[1]^2)` or `log(-n[1]^2)`. The check refuses only what the signs of the argument show: integer constants,
+squares and `abs`, with no two terms of opposite sign added. Such a sign survives rounding in any floating-point
+precision. On a box face the normal has its numeric value, while the face coordinate stays unknown. Everything else is
+accepted, for example `sqrt(n[1]^2 + n[2]^2 - 2)`, which is negative only by cancellation, and data with a
+non-integer constant such as `sqrt(-3 // 2 - n[1]^2)` or `sqrt(-1.5 - n[1]^2)` outside a square. Being accepted here
+does not make data valid: on a box face the numeric face check still rejects a side that evaluates to a nonfinite
+value, and the backend evaluates the rest. The check does not look into the branches of an `ifelse`, nor into a
+derivative of data, such as `Dx(sqrt(-1 - x^2))`. `match_flux` and
 `route_natural` make none of these checks: they match symbolically and
 do not judge where a scale vanishes or where the data is defined.
 

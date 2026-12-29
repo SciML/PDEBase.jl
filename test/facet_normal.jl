@@ -568,18 +568,16 @@ end
     on_mesh(data) = slot_condition(dnE + n[1] * E1(t, Γ) ~ data, Γ, ctx, s)
     square = sum(n .^ 2)
     for data in (
-            sqrt(-1 - n[1]^2), log(-2 + square), log2(-1 - x^2), log10(-1 - t^2 * n[2]^2), log1p(-2 - n[1]^2),
-            acosh(square - 1), asin(2 + n[1]^2), acos(-2 - n[1]^2), atanh(2 + x^2), (-1 - n[1]^2)^(1 // 2),
+            sqrt(-1 - n[1]^2), log(-2 - square), log2(-1 - x^2), log10(-1 - t^2 * n[2]^2), log1p(-2 - n[1]^2),
+            acosh(-1 - square), asin(2 + n[1]^2), acos(-2 - n[1]^2), atanh(2 + x^2), (-1 - n[1]^2)^(1 // 2),
             # no finite value at the end of an open domain
-            log(-n[1]^2), log2(-x^2), log10(square - 1), log1p(-1 - n[1]^2), atanh(square), atanh(-1 - n[1]^2),
-            # integers and rationals are exact, whatever their size, and so are small integer-valued floats
-            sqrt(-1.0 - 2.0 * n[1]^2), log(-1.0f0 * square),
-            sqrt(-1 - 100000000 * n[1]^2), sqrt(-1 // Int64(10)^12 - n[1]^2), asin(1 + 1 // Int64(10)^12 + x^2),
+            log(-n[1]^2), log2(-x^2), log10(-square), log1p(-1 - n[1]^2), atanh(1 + square), atanh(-1 - n[1]^2),
+            # integer constants of any size and type keep their sign in every precision
+            sqrt(-1 - 100000000 * n[1]^2), sqrt(typemin(Int) * square - 1), asin(2 + UInt8(200) * square),
+            # powers, `abs` and products
+            asin((2 + n[1]^2)^33), sqrt((-1 - n[1]^2)^3), sqrt(-1 - n[1]^66), sqrt(-1 - abs(n[1] - 1)),
+            log(-(x * y)^2),
             n[2] * exp(sqrt(-1 - n[1]^2)), ifelse(sqrt(-1 - n[1]^2) > 0, 1.0, 2.0),
-            # constants of any integer type, and rationals whose powers leave Int64
-            sqrt(sum(UInt(2) .* n .^ 2) - 3), asin(2 + UInt8(200) * square), sqrt(Int8(-128) * square + Int8(127)),
-            sqrt(typemin(Int) * square), acos(2 + ((1 // 100000) * n[1]^2 + (1 // 100000) * n[2]^2)^4),
-            sqrt(-((1 // 100000) * square)^6),
         )
         @test refused(() -> on_mesh(data))
     end
@@ -592,14 +590,17 @@ end
             log(n[1]), log(1 + n[1]), sqrt(n[1]), acos(n[1]), asin(sum(n) / sqrt(3)), sqrt(square - 1), sqrt(1 - square),
             sqrt(0.3 - 0.1 * square - 0.2 * square), acos(square), sqrt(1.0e12 * (0.3 - 0.1 * square - 0.2 * square)),
             # the end of a closed domain, and data that only touches the end of an open one
-            sqrt(-n[1]^2), acosh(square), acosh(1 - n[1]^2), asin(square), asin(1 + n[1]^2), acos(-1 - x^2), (-x^2)^(1 // 2),
+            sqrt(-n[1]^2), sqrt(typemin(Int) * square), acosh(square), acosh(1 - n[1]^2), asin(square), asin(1 + n[1]^2),
+            acos(-1 - x^2), (-x^2)^(1 // 2),
             log(n[1]^2), log(square), log(1 - n[1]^2), log1p(-n[1]^2), log1p(-square * (1 // 2)), atanh(n[1]^2), atanh(square * (1 // 2)), atanh(-n[1]^2),
-            sqrt(1 - 100000000 * n[1]^2), sqrt(100000000 * (square - 1)), sqrt(typemin(Int) + typemax(Int) * square + 1),
-            asin(typemin(Int) + typemax(Int) * square),
+            # terms of both signs prove nothing, whatever the unit length of the normal says
+            log(-2 + square), acosh(square - 1), log10(square - 1), atanh(square), sqrt(1 - 100000000 * n[1]^2),
+            sqrt(100000000 * (square - 1)), sqrt(typemin(Int) + typemax(Int) * square + 1),
+            asin(typemin(Int) + typemax(Int) * square), sqrt(sum(UInt(2) .* n .^ 2) - 3),
             sqrt(1 + UInt(2) * square), sqrt(1 + UInt8(200) * square), sqrt(128 + Int8(-128) * square),
             log(typemax(Int) * square + typemax(Int)), sqrt((typemax(Int) * square)^3),
-            acos(((1 // 100000) * n[1]^2 + (1 // 100000) * n[2]^2)^4), sqrt(((1 // 100000) * square)^6),
-            # other constants prove nothing, however far outside the domain
+            # nor do other constants, however far outside the domain
+            sqrt(-1.0 - 2.0 * n[1]^2), log(-1.5f0 * square), sqrt(-1 // Int64(10)^12 - n[1]^2),
             sqrt(-1.5 - n[1]^2), sqrt(-1 - 1.5f0 * n[1]^2), sqrt(-1 - big(1.5) * n[1]^2), sqrt(-1.0e16 - n[1]^2),
             (-1 - n[1]^2)^0.25, sqrt(-1 - Inf * n[1]^2),
             # the inputs of the reviews that rounding refused
@@ -615,16 +616,20 @@ end
         )
         @test on_mesh(data) isa Num
     end
-    # powers are proven up to 64, nested ones multiplied; above that the data is accepted
-    for data in (asin((2 + n[1]^2)^32), asin((2 + (2 + n[1]^2)^4)^8), sqrt(-1 - (n[1]^2)^32))
-        @test refused(() -> on_mesh(data))
+    # finite at an axis normal and `x = 0` in the precision `T`, without a real value in exact arithmetic: `tiny` is
+    # lost next to 1
+    value(data, at) = Symbolics.value(Symbolics.substitute(data, at; fold = Val(true)))
+    tiny = 1 // 2^60
+    for T in (Float32, Float64)
+        at = Dict(n[1] => one(T), n[2] => zero(T), n[3] => zero(T), x => zero(T))
+        for data in (
+                sqrt(square - (1 + tiny)), acosh(2 - tiny - square), acos(2 + tiny - square),
+                asin(1 + tiny + x^2), acos(-1 - tiny - x^2), sqrt(-tiny + x^2 + square - 1),
+            )
+            @test isfinite(value(data, at))
+            @test on_mesh(data) isa Num
+        end
     end
-    for data in (asin((2 + n[1]^2)^33), asin((2 + (2 + n[1]^2)^4)^9), sqrt(-1 - n[1]^66))
-        @test on_mesh(data) isa Num
-    end
-    # a proof that fails proves nothing, and the data is accepted
-    @test PDEBase._if_provable(() -> throw(OverflowError("bound"))) === nothing
-    @test_throws InterruptException PDEBase._if_provable(() -> throw(InterruptException()))
     # undefined data cannot cancel between the sides
     undefined = sqrt(-1 - n[1]^2)
     @test refused(() -> slot_condition(dnE + undefined ~ undefined, Γ, ctx, s))
@@ -637,15 +642,20 @@ end
     heat = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))
     function on_box(data, Γ)
         bc = normal(Γ)[1] * Dx(u(t, Γ)) ~ data(normal(Γ))
-        sys = PDESystem([heat], [u(0, x, y) ~ 0, bc], [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys)
+        sys = PDESystem([heat], [u(0, x, y) ~ 0, bc], [(x, y) ∈ parent(Γ), t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys)
         ctx = SlotContext(sys, VariableMap(sys, NormalBoxDisc(t)))
         return (() -> to_box_bcs(sys; time = t), () -> slot_condition(bc, Γ, ctx, StateSlots(1, 2, 1)))
     end
-    for data in (n -> sqrt(n[1] * (1 + y^2)), n -> log(n[1] - y^2), n -> sqrt(x - 1 // 2 + n[2] - y^2))
-        @test all(refused, on_box(data, Γl))
+    for (data, Γ) in (
+            (n -> sqrt(n[1] * (1 + y^2)), Γl), (n -> log(n[1] - y^2), Γl),
+            (n -> sqrt(-n[1] - y^2 - 1), Γr),
+        )
+        @test all(refused, on_box(data, Γ))
     end
     for (data, Γ) in (
             (n -> sqrt(n[1] * (1 + y^2)), Γr), (n -> sqrt(x - 1 // 2 + n[2] - y^2), Γr), (n -> sqrt(n[1] * k), Γl),
+            # the face coordinate stays unknown
+            (n -> sqrt(x - 1 // 2 + n[2] - y^2), Γl),
             # inexact constants, the second cancelling to `sqrt(-y^2)` in floating point
             (n -> sqrt(x - 1 / 2 + n[2] - y^2), Γl), (n -> sqrt(1.0e12 * (x / 10 - 0.1) - y^2), Γr),
             # the unit length is that of the normal, not of the coordinates
@@ -658,4 +668,21 @@ end
     removed = NormalDerivative(Γl)(u(t, Γl) + log(-1 - y^2)) ~ normal(Γl)[1]
     sys = PDESystem([heat], [u(0, x, y) ~ 0, removed], [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys)
     @test to_box_bcs(sys; time = t) isa PDESystem
+
+    # Data that is finite in the arithmetic of its precision `T` and has no real value in exact arithmetic. At `x = 1`,
+    # `b` is `-(1 + y^2)` exactly and 0 in `T`.
+    for (T, K) in ((Float32, 4097), (Float64, 134217729))
+        C = (K + 1)^2 + 1
+        face = boundarypiece(Rectangle(zero(T) .. one(T), zero(T) .. T(2)), :right)
+        for offset in (K, T(K))
+            b = ((x + offset)^2 - C) * (1 + y^2)
+            for data in (
+                    sqrt(b), sqrt((x + offset)^2 - C), b^(1 // 2), log1p(b), log(1 + b), acosh(1 + b), asin(1 - b),
+                    acos(1 - b), atanh(1 // 2 - b),
+                )
+                @test isfinite(value(data, Dict(x => one(T), y => zero(T))))
+                @test all(f -> errmsg(f) === nothing, on_box(_ -> data, face))
+            end
+        end
+    end
 end

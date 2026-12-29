@@ -48,6 +48,10 @@ A component of the facet normal `PDEBase.normal(Γ)` is replaced by the numeric 
 `0` of the face's outward normal, in the order of `indvars`, so
 `k * (n[1] * Dx(u(t, Γ)) + n[2] * Dy(u(t, Γ))) + α * u(t, Γ) ~ β` on the left face of a
 rectangle becomes `-k * Dx(u(t, 0.0, y)) + α * u(t, 0.0, y) ~ β`.
+Data in such a condition is refused when the signs of an argument show that it has no real
+value, and on a face where a side divides by zero or is not finite; see the
+[boundary conditions of the strong-form analysis](@ref strongform-boundary-conditions) for what
+these checks prove.
 
 ```@docs
 to_box_bcs
