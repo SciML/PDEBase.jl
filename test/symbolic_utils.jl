@@ -117,6 +117,46 @@ end
     @test bytes < 1_000_000
 end
 
+@testset "subs_alleqs! preserves identity-keyed rules" begin
+    @variables x
+    a = setmetadata(Symbolics.unwrap(x), Int, 11)
+    b = setmetadata(Symbolics.unwrap(x), Int, 22)
+    @test isequal(a, b)
+    @test a !== b
+    eqs = [a ~ b]
+    subs_alleqs!(eqs, IdDict(a => 1, b => 2))
+    @test isequal(only(eqs), Equation(1, 2))
+end
+
+@testset "subs_alleqs! reconstructs complex equation sides" begin
+    @variables x y
+    eqs = [x ~ y]
+    subs_alleqs!(eqs, [x => 1 + 2im, y => 3 + 4im])
+    @test only(eqs) isa Equation
+    @test isequal(SymbolicUtils.unwrap_const(only(eqs).lhs), 1 + 2im)
+    @test isequal(SymbolicUtils.unwrap_const(only(eqs).rhs), 3 + 4im)
+end
+
+@testset "subs_alleqs! avoids rebuilding wide unchanged expressions" begin
+    @variables x y z
+    xs = [Symbolics.variable(:wide, i) for i in 1:10_000]
+    expr = sum(sin, xs)
+    template = [expr ~ x]
+    rules = [y => z]
+    subs_alleqs!(copy(template), rules)
+    eqs = copy(template)
+    bytes = @allocated subs_alleqs!(eqs, rules)
+    @test isequal(eqs, template)
+    @test bytes < 4_000_000
+
+    empty_rules = Pair[]
+    subs_alleqs!(copy(template), empty_rules)
+    empty_eqs = copy(template)
+    empty_bytes = @allocated subs_alleqs!(empty_eqs, empty_rules)
+    @test isequal(empty_eqs, template)
+    @test empty_bytes < 100_000
+end
+
 @testset "ex2term returns an unwrapped term" begin
     @parameters t x
     @variables u(..)

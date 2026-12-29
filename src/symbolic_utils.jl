@@ -30,6 +30,8 @@ end
 
 _pde_sub_rules(rule::Pair) = _pde_sub_rules((rule,))
 _pde_sub_rules(rules) = Dict(safe_unwrap(k) => safe_unwrap(v) for (k, v) in rules)
+_subs_alleqs_rules(rules::AbstractDict) = rules
+_subs_alleqs_rules(rules) = _pde_sub_rules(rules)
 
 function _pde_sub(expr, dict, cache)
     return get!(cache, expr) do
@@ -40,14 +42,27 @@ end
 function _pde_sub_uncached(expr, dict, cache)
     # Keep differentiation variables symbolic.
     expr isa Differential && return expr
-    haskey(dict, expr) && return dict[expr]
+    if haskey(dict, expr)
+        return safe_unwrap(dict[expr])
+    end
 
     if iscall(expr)
         op = operation(expr)
         args = arguments(expr)
         new_op = _pde_sub(op, dict, cache)
-        new_args = [_pde_sub(arg, dict, cache) for arg in args]
-        new_op === op && all(i -> new_args[i] === args[i], eachindex(args)) && return expr
+        new_args = nothing
+        for i in eachindex(args)
+            arg = args[i]
+            new_arg = _pde_sub(arg, dict, cache)
+            if new_arg !== arg
+                new_args === nothing && (new_args = collect(Any, args))
+                new_args[i] = new_arg
+            end
+        end
+        if new_args === nothing
+            new_op === op && return expr
+            new_args = args
+        end
 
         if op isa Differential
             derivative = op(convert(typeof(expr), only(new_args)))
@@ -254,12 +269,20 @@ subs_alleqs!(eqs, bcs, rules) = _subs_alleqs!(rules, eqs, bcs)
 subs_alleqs!(eqs, rules) = _subs_alleqs!(rules, eqs)
 
 function _subs_alleqs!(rules, batches...)
-    dict = _pde_sub_rules(rules)
+    dict = _subs_alleqs_rules(rules)
+    if isempty(dict)
+        for eqs in batches
+            map!(eqs, eqs) do eq
+                return eq.lhs ~ eq.rhs
+            end
+        end
+        return last(batches)
+    end
     cache = IdDict{Any, Any}()
     for eqs in batches
         map!(eqs, eqs) do eq
-            lhs = _pde_sub(safe_unwrap(eq.lhs), dict, cache)
-            rhs = _pde_sub(safe_unwrap(eq.rhs), dict, cache)
+            lhs = convert(typeof(eq.lhs), _pde_sub(safe_unwrap(eq.lhs), dict, cache))
+            rhs = convert(typeof(eq.rhs), _pde_sub(safe_unwrap(eq.rhs), dict, cache))
             return lhs ~ rhs
         end
     end
