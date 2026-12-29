@@ -61,17 +61,13 @@ the face coordinate put in, on any other piece when the denominator holds the no
 provably nonzero. The proof is conservative and can refuse a valid expression, such as
 `1 + n[1] + n[1]^2`.
 
-Data that applies a function such as `sqrt`, `log` or `acos` outside its real domain can be an error as well, as
-`sqrt(-1 - n[1]^2)` or `log(-n[1]^2)`. The check refuses only what the signs of the argument show: integer constants,
-squares and `abs`, with no two terms of opposite sign added. Such a sign survives rounding in any floating-point
-precision. On a box face the normal has its numeric value, while the face coordinate stays unknown. Everything else is
-accepted, for example `sqrt(n[1]^2 + n[2]^2 - 2)`, which is negative only by cancellation, and data with a
-non-integer constant such as `sqrt(-3 // 2 - n[1]^2)` or `sqrt(-1.5 - n[1]^2)` outside a square. Being accepted here
-does not make data valid: on a box face the numeric face check still rejects a side that evaluates to a nonfinite
-value, and the backend evaluates the rest. The check does not look into the branches of an `ifelse`, nor into a
-derivative of data, such as `Dx(sqrt(-1 - x^2))`. `match_flux` and
-`route_natural` make none of these checks: they match symbolically and
-do not judge where a scale vanishes or where the data is defined.
+A `sqrt`, `log`, `log2` or `log10` whose argument is always negative is an error as well, as `sqrt(-1 - n[1]^2)` or
+`log(-1 - y^2)`. This is a narrow check, not a validation of the data. The sign has to follow from integer constants
+and even powers, through sums and products, and the call has to appear in a side directly or through sums, products
+and negations. No value is put in for the normal or a coordinate. Everything else is accepted, for example
+`log(-y^2)`, `sqrt(-3 // 2 - n[1]^2)`, `acos(2 + n[1]^2)` or `exp(sqrt(-1 - n[1]^2))`, and left to the face check or
+the backend. `match_flux` and `route_natural` make none of these checks: they match symbolically and do not judge
+where a scale vanishes or where the data is defined.
 
 The conormal matching itself needs no change: in a condition
 such as the absorbing-boundary term `-n × curl E + γ n × (n × E) ~ g`, the derivative terms

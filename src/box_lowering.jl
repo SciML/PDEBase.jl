@@ -232,8 +232,7 @@ function _check_box_normal_derivative(v, lhs, rhs, bc)
         face = boxface(v, piece)
         face === nothing || (residual = Symbolics.substitute(residual, Dict(face.iv => v.intervals[face.iv][face.side === :lo ? 1 : 2])))
     end
-    # no `simplify`: it can throw on data with the face value put in, which only floating-point rounding keeps finite
-    residual = Symbolics.expand(residual)
+    residual = Symbolics.simplify(Symbolics.expand(residual))
     return _check_normal_has_derivative(true, holds_derivative(residual), isequal(residual, 0) && written, bc)
 end
 
@@ -259,7 +258,7 @@ function _lower_bc(v, bc::Union{Equation, Pair})
             face_rules[unwrap(term)] = isequal(indvars(v)[_normal_component(term)], iv) ? sign : 0
         end
         _check_sides_finite(v, (lhs, rhs), face_rules, bc)
-        _check_data_domains((lhs, rhs), face_rules, bc)
+        _check_data_domains((lhs, rhs), bc)
         _check_box_normal_derivative(v, lhs, rhs, bc)
     end
     return bc isa Pair ? Pair(lowered...) : Equation(lowered...)

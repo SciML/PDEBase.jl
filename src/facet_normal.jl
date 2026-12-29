@@ -167,80 +167,44 @@ function _check_sides_finite(v, sides, rules, label)
     return nothing
 end
 
-# The ends `lo` and `hi` of the real domain of a function, and whether they are open: `log(0)` is not finite.
-const _REAL_DOMAINS = Dict{Any, Tuple{Int, Union{Int, Nothing}, Bool}}(
-    sqrt => (0, nothing, false), log => (0, nothing, true), log2 => (0, nothing, true), log10 => (0, nothing, true),
-    log1p => (-1, nothing, true), acosh => (1, nothing, false), asin => (-1, 1, false), acos => (-1, 1, false),
-    atanh => (-1, 1, true),
-)
-
-# The operations the data-domain check looks through: each is defined only where all its arguments are. Any other,
-# as a derivative or an integral, can be defined where its argument is not.
-const _STRICT_OPERATIONS = (
-    +, -, *, /, ^, <, <=, >, >=, ==, !=, !, &, |, abs, sign, min, max, sqrt, cbrt, exp, exp2, exp10, expm1,
-    log, log2, log10, log1p, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, acosh, atanh,
-)
-
-# `(s, m)` with `s * ex >= m >= 0`, or `nothing` if the signs do not show it. `rules` holds the facet normals that
-# have values. Constants are integers and only terms of one sign are added, so rounding, which is monotone, keeps the
-# bound in any float precision. `m` is capped at 2, which is enough for the domain ends.
-function _sign_bound(ex, rules)
+# `(s, m)` with `s * ex >= 0`, and `s * ex >= 1` if `m`, or `nothing` if the signs do not show it. Constants are
+# integers and only terms of one sign are added, so rounding, which is monotone, keeps the bound in any float precision.
+function _sign_bound(ex)
     ex = safe_unwrap(ex)
-    if _is_facet_normal(ex)
-        value = get(rules, ex, nothing)
-        return value === nothing ? nothing : (value < 0 ? -1 : 1, iszero(value) ? 0 : 1)
-    end
     c = unwrap_const(ex)
-    c isa Integer && return (c < 0 ? -1 : 1, c < -1 || c > 1 ? 2 : Int(!iszero(c)))
+    c isa Integer && return (c < 0 ? -1 : 1, !iszero(c))
     c isa Number && return nothing
     iscall(ex) || return nothing
     op, args = operation(ex), arguments(ex)
-    op === abs && return (1, 0)
     if op === (^)
         e = unwrap_const(safe_unwrap(args[2]))
         e isa Integer && e > 0 || return nothing
-        base = _sign_bound(args[1], rules)
+        base = _sign_bound(args[1])
         # an even power of a real is nonnegative whatever the base
-        base === nothing && return iseven(e) && SymbolicUtils.symtype(safe_unwrap(args[1])) <: Real ? (1, 0) : nothing
-        return (iseven(e) ? 1 : base[1], min(base[2]^Int(min(e, 2)), 2))
+        base === nothing && return iseven(e) && SymbolicUtils.symtype(safe_unwrap(args[1])) <: Real ? (1, false) : nothing
+        return (iseven(e) ? 1 : base[1], base[2])
     end
     op === (+) || op === (*) || return nothing
-    bounds = map(a -> _sign_bound(a, rules), args)
+    bounds = map(_sign_bound, args)
     any(isnothing, bounds) && return nothing
-    op === (*) && return (prod(first, bounds), min(prod(last, bounds), 2))
+    op === (*) && return (prod(first, bounds), all(last, bounds))
     allequal(map(first, bounds)) || return nothing
-    return (first(first(bounds)), min(sum(last, bounds), 2))
+    return (first(first(bounds)), any(last, bounds))
 end
 
 """
-Throw an `ArgumentError` if a written side of the condition `label` applies a function where its argument is, by sign
-alone, outside the real domain for all values of the coordinates, as `sqrt(-1 - n[1]^2)`. `rules` holds the numeric
-facet normal on a box face and is empty on any other piece. The face coordinate stays unknown, and no identity of the
-unit normal is used: either would rest on a cancellation that floating-point evaluation need not reproduce. A function
-is looked for only through the operations of `_STRICT_OPERATIONS` and the guard of `ifelse`.
+Throw an `ArgumentError` if a written side of the condition `label` takes `sqrt` or a logarithm of an argument that is
+strictly negative by sign alone, as `sqrt(-1 - n[1]^2)`. Only sums, products and negations are looked through: there
+the call is evaluated, and its error cannot be absorbed.
 """
-function _check_data_domains(sides, rules, label)
-    function outside(a, (lo, hi, open))
-        bound = _sign_bound(a, rules)
-        bound === nothing && return false
-        s, m = bound
-        s < 0 && return -m < lo || open && -m == lo
-        return hi !== nothing && (m > hi || open && m == hi)
-    end
+function _check_data_domains(sides, label)
     function walk(ex)
         ex = safe_unwrap(ex)
         iscall(ex) || return nothing
         op, args = operation(ex), arguments(ex)
-        # only the guard is sure to be evaluated
-        op === ifelse && return walk(args[1])
-        # a derivative of data, for one, can be defined where the data is not
-        op in _STRICT_OPERATIONS || return nothing
-        foreach(walk, args)
-        exponent = op === (^) ? unwrap_const(safe_unwrap(args[2])) : nothing
-        fractional = exponent isa Rational && denominator(exponent) > 1
-        domain = fractional ? (0, nothing, false) : get(_REAL_DOMAINS, op, nothing)
-        domain !== nothing && outside(args[1], domain) &&
-            throw(ArgumentError(lazy"the condition $label is undefined for every value of its facet normal and coordinates: $(Symbolics.wrap(ex)) has no finite real value"))
+        op in (+, *, -) && return foreach(walk, args)
+        op in (sqrt, log, log2, log10) && _sign_bound(args[1]) == (-1, true) &&
+            throw(ArgumentError(lazy"the condition $label cannot be evaluated: the argument of $(Symbolics.wrap(ex)) is always negative"))
         return nothing
     end
     foreach(walk, sides)
