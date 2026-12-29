@@ -167,7 +167,7 @@ end
     for λ in (
             N[1], N[1]^2 + 2 * N[2]^2 - 1, 1 - N[1]^2, N[1]^2 + N[1]^2, (N[1] + N[2])^2, N[1]^2, 1 + N[1],
             # exact bounds: no integer overflow
-            -(2^62) - (2^62 + 1) * N[1]^2 + 2^62 * N[2]^2,
+            -(Int64(2)^62) - (Int64(2)^62 + 1) * N[1]^2 + Int64(2)^62 * N[2]^2,
             # exp is positive but has no positive lower bound: this scale is zero at N = (-1, 0)
             exp(300 * N[1]) - exp(-300),
         )
@@ -574,7 +574,7 @@ end
             log(-n[1]^2), log2(-x^2), log10(square - 1), log1p(-1 - n[1]^2), atanh(square), atanh(-1 - n[1]^2),
             # integers and rationals are exact, whatever their size, and so are small integer-valued floats
             sqrt(-1.0 - 2.0 * n[1]^2), log(-1.0f0 * square),
-            sqrt(-1 - 100000000 * n[1]^2), sqrt(-1 // 10^12 - n[1]^2), asin(1 + 1 // 10^12 + x^2),
+            sqrt(-1 - 100000000 * n[1]^2), sqrt(-1 // Int64(10)^12 - n[1]^2), asin(1 + 1 // Int64(10)^12 + x^2),
             n[2] * exp(sqrt(-1 - n[1]^2)), ifelse(sqrt(-1 - n[1]^2) > 0, 1.0, 2.0),
             # constants of any integer type, and rationals whose powers leave Int64
             sqrt(sum(UInt(2) .* n .^ 2) - 3), asin(2 + UInt8(200) * square), sqrt(Int8(-128) * square + Int8(127)),
