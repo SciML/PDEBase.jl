@@ -116,6 +116,14 @@ end
     @test_throws ArgumentError SciMLBase.symbolic_discretize(endpoint, DummyMeshDiscretization(t, Ref{Any}(nothing)))
 end
 
+@testset "interval-endpoint parse_bcs names the coordinate without an interval" begin
+    bcs = [u(0, x, y) ~ 0, u(t, Γ_in) ~ 0]
+    @named pdesys = PDESystem([heat], bcs, domains, [t, x, y], [u(t, x, y)], [k, α])
+    v = VariableMap(pdesys, DummyMeshDiscretization(t, Ref{Any}(nothing)))
+    orders = Dict(z => PDEBase.d_orders(z, pdesys.bcs) for z in PDEBase.all_ivs(v))
+    @test_throws r"ArgumentError: [xy] has no interval domain.*AbstractMeshDiscretization" PDEBase.parse_bcs(pdesys.bcs, v, orders)
+end
+
 @testset "a MeshDomain pairing numbers the coordinates by tuple position" begin
     swapped = [(y, x) ∈ Ω, t ∈ Interval(0.0, 1.0)]
     eq = Dt(u(t, x, y)) ~ k * (Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))))

@@ -23,7 +23,8 @@ end
 """
     parsed_boundary_map(pdesys::PDESystem, discretization::AbstractEquationSystemDiscretization; checks = true)
 
-Run the analysis half of `symbolic_discretize` without discretizing: `expand_vector_operators`, `lower_boundaries`,
+Run the analysis half of `symbolic_discretize` without discretizing: the original-system
+`interface_errors(pdesys, discretization)` preflight, `expand_vector_operators`, `lower_boundaries`,
 complex splitting, cardinalization, `make_pdesys_compatible`, `VariableMap`,
 `interface_errors`, `parse_bcs` and `check_boundarymap`. Returns the named tuple
 `(; boundarymap, v, pdesys, complexmap)`, where `pdesys` is the lowered, compatible system the
@@ -38,6 +39,7 @@ analysis.
 function parsed_boundary_map(
         pdesys::PDESystem, discretization::AbstractEquationSystemDiscretization; checks = true
     )
+    interface_errors(pdesys, discretization)
     pdesys = expand_vector_operators(pdesys)
     pdesys = lower_boundaries(pdesys, discretization)
     pdesys, complexmap = handle_complex(pdesys)
@@ -60,8 +62,8 @@ end
 function SciMLBase.symbolic_discretize(
         pdesys::PDESystem, discretization::AbstractEquationSystemDiscretization; checks = true
     )
-    t = get_time(discretization)
     (; boundarymap, v, pdesys, complexmap) = parsed_boundary_map(pdesys, discretization; checks)
+    t = get_time(discretization)
     # Extract tspan
     tspan = t !== nothing ? v.intervals[t] : nothing
 

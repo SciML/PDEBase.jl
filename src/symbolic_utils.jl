@@ -361,7 +361,8 @@ end
     get_all_depvars(pdesys::PDESystem, depvar_ops)
 
 Return all dependent variables with operations in `depvar_ops` that appear in
-the equations or boundary conditions.
+the given equations or boundary conditions. For a `PDESystem`, search only
+its equations.
 
 # Arguments
 - `pdeeqs` or `pdesys::PDESystem`: Equations, or a PDE system containing them.
@@ -371,18 +372,20 @@ the equations or boundary conditions.
 - A vector of matching dependent-variable expressions.
 """
 @inline function get_all_depvars(pdeeqs, depvar_ops)
-    return collect(
-        mapreduce(x -> get_depvars(_get_lhs_rhs(x)[1], depvar_ops), union, pdeeqs) ∪
-            mapreduce(x -> get_depvars(_get_lhs_rhs(x)[2], depvar_ops), union, pdeeqs)
+    isempty(pdeeqs) && throw(
+        ArgumentError("reducing over an empty collection is not allowed; consider supplying `init` to the reducer")
     )
+    depvars = Set()
+    for eq in pdeeqs
+        lhs, rhs = _get_lhs_rhs(eq)
+        _get_depvars!(depvars, safe_unwrap(lhs), depvar_ops)
+        _get_depvars!(depvars, safe_unwrap(rhs), depvar_ops)
+    end
+    return collect(depvars)
 end
 
 @inline function get_all_depvars(pdesys::PDESystem, depvar_ops)
-    pdeeqs = get_eqs(pdesys)
-    return collect(
-        mapreduce(x -> get_depvars(x.lhs, depvar_ops), union, pdeeqs) ∪
-            mapreduce(x -> get_depvars(x.rhs, depvar_ops), union, pdeeqs)
-    )
+    return get_all_depvars(get_eqs(pdesys), depvar_ops)
 end
 
 get_ops(depvars) = map(u -> operation(safe_unwrap(u)), depvars)
