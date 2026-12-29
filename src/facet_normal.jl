@@ -167,24 +167,25 @@ function _check_sides_finite(v, sides, rules, label)
     return nothing
 end
 
-# `(s, m)` with `s * ex >= 0`, and `s * ex >= 1` if `m`, or `nothing` if the signs do not show it. Constants are
-# integers and only terms of one sign are added, so rounding, which is monotone, keeps the bound in any float precision.
+# `(s, m)` with `s * ex >= 0`, and `s * ex >= 1` if `m`, or `nothing` if the signs do not show it. Only facet-normal
+# components, which are floating or `0`/`±1`, have even powers of known sign: an integer symbol can wrap. Constants are
+# signed and at most `typemax(Int32)` in size and no sum is a factor, so integer evaluation cannot wrap either, and
+# only terms of one sign are added, so rounding, which is monotone, keeps the bound in any float precision.
 function _sign_bound(ex)
     ex = safe_unwrap(ex)
     c = unwrap_const(ex)
-    c isa Integer && return (c < 0 ? -1 : 1, !iszero(c))
-    c isa Number && return nothing
+    if c isa Number
+        c isa Signed && -typemax(Int32) <= c <= typemax(Int32) || return nothing
+        return (c < 0 ? -1 : 1, !iszero(c))
+    end
     iscall(ex) || return nothing
     op, args = operation(ex), arguments(ex)
     if op === (^)
         e = unwrap_const(safe_unwrap(args[2]))
-        e isa Integer && e > 0 || return nothing
-        base = _sign_bound(args[1])
-        # an even power of a real is nonnegative whatever the base
-        base === nothing && return iseven(e) && SymbolicUtils.symtype(safe_unwrap(args[1])) <: Real ? (1, false) : nothing
-        return (iseven(e) ? 1 : base[1], base[2])
+        return e isa Integer && e > 0 && iseven(e) && _is_facet_normal(args[1]) ? (1, false) : nothing
     end
     op === (+) || op === (*) || return nothing
+    op === (*) && any(a -> iscall(a) && operation(a) === (+), args) && return nothing
     bounds = map(_sign_bound, args)
     any(isnothing, bounds) && return nothing
     op === (*) && return (prod(first, bounds), all(last, bounds))
