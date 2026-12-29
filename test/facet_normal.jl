@@ -615,6 +615,13 @@ end
         )
         @test on_mesh(data) isa Num
     end
+    # powers are proven up to 64, nested ones multiplied; above that the data is accepted
+    for data in (asin((2 + n[1]^2)^32), asin((2 + (2 + n[1]^2)^4)^8), sqrt(-1 - (n[1]^2)^32))
+        @test refused(() -> on_mesh(data))
+    end
+    for data in (asin((2 + n[1]^2)^33), asin((2 + (2 + n[1]^2)^4)^9), sqrt(-1 - n[1]^66))
+        @test on_mesh(data) isa Num
+    end
     # a proof that fails proves nothing, and the data is accepted
     @test PDEBase._if_provable(() -> throw(OverflowError("bound"))) === nothing
     @test_throws InterruptException PDEBase._if_provable(() -> throw(InterruptException()))
@@ -647,4 +654,8 @@ end
         )
         @test all(f -> errmsg(f) === nothing, on_box(data, Γ))
     end
+    # the normal derivative removes the term that has no value
+    removed = NormalDerivative(Γl)(u(t, Γl) + log(-1 - y^2)) ~ normal(Γl)[1]
+    sys = PDESystem([heat], [u(0, x, y) ~ 0, removed], [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], [k => 1.0]; name = :sys)
+    @test to_box_bcs(sys; time = t) isa PDESystem
 end

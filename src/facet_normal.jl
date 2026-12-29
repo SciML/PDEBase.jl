@@ -192,14 +192,33 @@ _exact_constant(c::Union{Float16, Float32, Float64}) =
 # The operations `_normal_lower_bound` reads. Any other could decide on a rounded value once face values go in.
 const _BOUND_OPERATIONS = (+, *, /, ^, abs, exp, log)
 
-# `ex` with every constant exact, to be done before any arithmetic on it. Throws if that cannot be done.
-function _exact(ex)
+# The operations the data-domain check looks through: each is defined only where all its arguments are. Any other,
+# as a derivative or an integral, can be defined where its argument is not.
+const _STRICT_OPERATIONS = (
+    +, -, *, /, ^, <, <=, >, >=, ==, !=, !, &, |, abs, sign, min, max, sqrt, cbrt, exp, exp2, exp10, expm1,
+    log, log2, log10, log1p, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, acosh, atanh,
+)
+
+# The largest power an exact proof takes, nested powers multiplied: exact powers grow with their exponent.
+const _MAX_PROOF_EXPONENT = 64
+
+# `ex` with every constant exact, to be done before any arithmetic on it. Throws if that cannot be done, or if `ex`
+# raises to a higher power than `_MAX_PROOF_EXPONENT`; `degree` is that of the powers around `ex`.
+function _exact(ex, degree = 1)
     ex = safe_unwrap(ex)
     c = unwrap_const(ex)
     c isa Number && return something(_exact_constant(c))
     iscall(ex) && !_is_facet_normal(ex) && operation(ex) !== getindex || return ex
     operation(ex) in _BOUND_OPERATIONS || throw(ArgumentError("no exact bound for $(operation(ex))"))
-    return maketerm(typeof(ex), operation(ex), map(_exact, arguments(ex)), metadata(ex))
+    op, args = operation(ex), arguments(ex)
+    inner_degree = degree
+    if op === (^)
+        e = unwrap_const(safe_unwrap(args[2]))
+        # two comparisons, as `abs(typemin(Int))` is negative
+        e isa Real && -_MAX_PROOF_EXPONENT <= e <= _MAX_PROOF_EXPONENT && (inner_degree *= max(abs(e), 1)) <= _MAX_PROOF_EXPONENT ||
+            throw(ArgumentError("no exact bound for a power above $_MAX_PROOF_EXPONENT"))
+    end
+    return maketerm(typeof(ex), op, map(a -> _exact(a, inner_degree), args), metadata(ex))
 end
 
 # `f()`, or `nothing` if it throws: a proof that cannot be run proves nothing.
@@ -217,7 +236,8 @@ Throw an `ArgumentError` if a written side of the condition `label` applies a fu
 for every unit normal and every value of the real `coordinates`, as `sqrt(-1 - n[1]^2)`.
 `rules` holds the numeric normal and the face coordinate on a box face and is empty on any other piece. The
 facets of such a piece are not known here, so `log(n[1])`, which is defined where `n[1] > 0`, is accepted.
-Only exact arithmetic proves anything: with any other constant the data is accepted.
+Only exact arithmetic proves anything: with any other constant, or a power above `_MAX_PROOF_EXPONENT`, the data is
+accepted. A function is looked for only through the operations of `_STRICT_OPERATIONS` and the guard of `ifelse`.
 """
 function _check_data_domains(sides, rules, coordinates, label)
     # every facet normal of a condition is that of one piece
@@ -239,11 +259,12 @@ function _check_data_domains(sides, rules, coordinates, label)
     end
     function walk(ex)
         ex = safe_unwrap(ex)
-        # the derivative of data can be defined where the data is not
-        iscall(ex) && !(operation(ex) isa Differential) || return nothing
+        iscall(ex) || return nothing
         op, args = operation(ex), arguments(ex)
         # only the guard is sure to be evaluated
         op === ifelse && return walk(args[1])
+        # a derivative of data, for one, can be defined where the data is not
+        op in _STRICT_OPERATIONS || return nothing
         foreach(walk, args)
         exponent = op === (^) ? unwrap_const(safe_unwrap(args[2])) : nothing
         fractional = exponent isa Rational && denominator(exponent) > 1
