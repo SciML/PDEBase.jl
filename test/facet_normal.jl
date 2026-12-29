@@ -569,10 +569,11 @@ end
     square = sum(n .^ 2)
     for data in (
             sqrt(-1 - n[1]^2), log(-2 + square), log2(-1 - x^2), log10(-1 - t^2 * n[2]^2), log1p(-2 - n[1]^2),
-            acosh(square - 1), asin(2 + n[1]^2), acos(-2 - n[1]^2), atanh(2 + x^2), (-1 - n[1]^2)^0.5,
+            acosh(square - 1), asin(2 + n[1]^2), acos(-2 - n[1]^2), atanh(2 + x^2), (-1 - n[1]^2)^(1 // 2),
             # no finite value at the end of an open domain
             log(-n[1]^2), log2(-x^2), log10(square - 1), log1p(-1 - n[1]^2), atanh(square), atanh(-1 - n[1]^2),
-            # integers and rationals are exact, whatever their size
+            # integers and rationals are exact, whatever their size, and so are small integer-valued floats
+            sqrt(-1.0 - 2.0 * n[1]^2), log(-1.0f0 * square),
             sqrt(-1 - 100000000 * n[1]^2), sqrt(-1 // 10^12 - n[1]^2), asin(1 + 1 // 10^12 + x^2),
             n[2] * exp(sqrt(-1 - n[1]^2)), ifelse(sqrt(-1 - n[1]^2) > 0, 1.0, 2.0),
             # constants of any integer type, and rationals whose powers leave Int64
@@ -582,6 +583,8 @@ end
         )
         @test refused(() -> on_mesh(data))
     end
+    whole = big(2)^600 + 3 * big(2)^343
+    rounded = setprecision(() -> BigFloat(whole) + 0.5, BigFloat, 1024)
     for data in (
             # the probes of the review of #164, written with the facet normal
             clamp(y, 0, Inf), sqrt(3 - sum(n)^2),
@@ -596,6 +599,11 @@ end
             sqrt(1 + UInt(2) * square), sqrt(1 + UInt8(200) * square), sqrt(128 + Int8(-128) * square),
             log(typemax(Int) * square + typemax(Int)), sqrt((typemax(Int) * square)^3),
             acos(((1 // 100000) * n[1]^2 + (1 // 100000) * n[2]^2)^4), sqrt(((1 // 100000) * square)^6),
+            # other constants prove nothing, however far outside the domain
+            sqrt(-1.5 - n[1]^2), sqrt(-1 - 1.5f0 * n[1]^2), sqrt(-1 - big(1.5) * n[1]^2), sqrt(-1.0e16 - n[1]^2),
+            (-1 - n[1]^2)^0.25, sqrt(-1 - Inf * n[1]^2),
+            # the inputs of the reviews that rounding refused
+            sqrt(1 - (rounded * square - whole)^2), (-0.5 - 0.25 * n[1]^2)^Inf,
             # rounding in the precision of the constants
             sqrt(0.9f0 - 0.6f0 * square - 0.3f0 * square),
             # the sign of a parameter is unknown, and an integer power is defined for a negative base
@@ -626,11 +634,13 @@ end
         ctx = SlotContext(sys, VariableMap(sys, NormalBoxDisc(t)))
         return (() -> to_box_bcs(sys; time = t), () -> slot_condition(bc, Γ, ctx, StateSlots(1, 2, 1)))
     end
-    for data in (n -> sqrt(n[1] * (1 + y^2)), n -> log(n[1] - y^2), n -> sqrt(x - 1 / 2 + n[2] - y^2))
+    for data in (n -> sqrt(n[1] * (1 + y^2)), n -> log(n[1] - y^2), n -> sqrt(x - 1 // 2 + n[2] - y^2))
         @test all(refused, on_box(data, Γl))
     end
     for (data, Γ) in (
-            (n -> sqrt(n[1] * (1 + y^2)), Γr), (n -> sqrt(x - 1 / 2 + n[2] - y^2), Γr), (n -> sqrt(n[1] * k), Γl),
+            (n -> sqrt(n[1] * (1 + y^2)), Γr), (n -> sqrt(x - 1 // 2 + n[2] - y^2), Γr), (n -> sqrt(n[1] * k), Γl),
+            # inexact constants, the second cancelling to `sqrt(-y^2)` in floating point
+            (n -> sqrt(x - 1 / 2 + n[2] - y^2), Γl), (n -> sqrt(1.0e12 * (x / 10 - 0.1) - y^2), Γr),
             # the unit length is that of the normal, not of the coordinates
             (n -> sqrt(x^2 + y^2 - 2), Γl), (n -> sqrt(2 - x^2 - y^2), Γl),
             (n -> ifelse(n[1] > 0, sqrt(n[1] * (1 + y^2)), 1.0), Γl), (n -> ifelse(y > 5, sqrt(n[1] * (1 + y^2)), 1.0), Γl),

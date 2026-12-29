@@ -182,21 +182,24 @@ function _constants!(constants, ex)
     return constants
 end
 
-# `c` in arbitrary precision: machine integers and rationals wrap around or overflow.
-_widen_constant(c) = c
-_widen_constant(c::Bool) = c
-_widen_constant(c::Integer) = BigInt(c)
-_widen_constant(c::Rational) = Rational{BigInt}(c)
-_widen_constant(c::Union{AbstractFloat, AbstractIrrational}) = BigFloat(c)
-_widen_constant(c::Complex) = complex(_widen_constant(real(c)), _widen_constant(imag(c)))
+# `c` as an exact number, or `nothing` if it may be a rounded one: a machine float counts only as a small integer.
+_exact_constant(c) = nothing
+_exact_constant(c::Integer) = BigInt(c)
+_exact_constant(c::Rational) = iszero(denominator(c)) ? nothing : Rational{BigInt}(c)
+_exact_constant(c::Union{Float16, Float32, Float64}) =
+    isinteger(c) && abs(c) < maxintfloat(typeof(c)) ? BigInt(c) : nothing
 
-# `ex` with every constant widened, to be done before any arithmetic on it. Components stay as they are.
-function _widen(ex)
+# The operations `_normal_lower_bound` reads. Any other could decide on a rounded value once face values go in.
+const _BOUND_OPERATIONS = (+, *, /, ^, abs, exp, log)
+
+# `ex` with every constant exact, to be done before any arithmetic on it. Throws if that cannot be done.
+function _exact(ex)
     ex = safe_unwrap(ex)
     c = unwrap_const(ex)
-    c isa Number && return _widen_constant(c)
+    c isa Number && return something(_exact_constant(c))
     iscall(ex) && !_is_facet_normal(ex) && operation(ex) !== getindex || return ex
-    return maketerm(typeof(ex), operation(ex), map(_widen, arguments(ex)), metadata(ex))
+    operation(ex) in _BOUND_OPERATIONS || throw(ArgumentError("no exact bound for $(operation(ex))"))
+    return maketerm(typeof(ex), operation(ex), map(_exact, arguments(ex)), metadata(ex))
 end
 
 # `f()`, or `nothing` if it throws: a proof that cannot be run proves nothing.
@@ -209,57 +212,42 @@ function _if_provable(f)
     end
 end
 
-# How far a bound on `ex` must pass the end of a domain, so that rounding in the constants does not decide.
-# Bounds on integers and rationals are exact. `written` are the constants before they were widened, whose
-# precision is the one the data is evaluated in.
-function _rounding_margin(ex, written)
-    constants = _constants!(Number[], ex)
-    all(c -> c isa Union{Integer, Rational}, constants) && return 0
-    coarsest = maximum(c -> c isa Union{Integer, Rational} ? 0.0 : Float64(eps(float(typeof(real(c))))), written; init = eps())
-    return sqrt(coarsest) * max(1, maximum(abs, constants))
-end
-
 """
 Throw an `ArgumentError` if a written side of the condition `label` applies a function where it has no finite real value
 for every unit normal and every value of the real `coordinates`, as `sqrt(-1 - n[1]^2)`.
 `rules` holds the numeric normal and the face coordinate on a box face and is empty on any other piece. The
 facets of such a piece are not known here, so `log(n[1])`, which is defined where `n[1] > 0`, is accepted.
+Only exact arithmetic proves anything: with any other constant the data is accepted.
 """
 function _check_data_domains(sides, rules, coordinates, label)
     # every facet normal of a condition is that of one piece
     n = normal(operation(first(foldl(_normal_terms!, sides; init = Any[]))).piece)
-    wide_rules = Dict{Any, Any}(key => _widen_constant(value) for (key, value) in rules)
+    # a face value that is not exact stays a symbol, and a proof then covers all its values
+    exact_rules = Dict{Any, Any}(key => _exact_constant(value) for (key, value) in rules)
+    filter!(rule -> last(rule) !== nothing, exact_rules)
     # is `ex` above `limit`, or with `open` at least `limit`, everywhere?
-    function exceeds(ex, written, limit, open)
+    function exceeds(ex, limit, open)
         bound = StrongForm._normal_lower_bound(ex, n, coordinates)
-        bound !== nothing && isfinite(bound) || return false
-        excess, margin = bound - limit, _rounding_margin(ex, written)
-        return excess > margin || open && excess == margin
+        return bound !== nothing && (bound > limit || open && bound == limit)
     end
     # is the argument `a` outside the domain `(lo, hi, open)` everywhere?
     function outside(a, (lo, hi, open))
-        written = _constants!(collect(Number, values(rules)), a)
-        arg = Symbolics.substitute(Num(_widen(a)), wide_rules)
-        return exceeds(-arg, written, -lo, open) || hi !== nothing && exceeds(arg, written, hi, open)
-    end
-    # the value of an `ifelse` guard, if the written and the widened constants agree on it
-    function selected(guard)
-        value = _numeric_value(guard, rules)
-        return value isa Bool && _numeric_value(_widen(guard), wide_rules) === value ? value : nothing
+        arg = Symbolics.substitute(Num(_exact(a)), exact_rules)
+        # putting in the face values can itself round, as `exp(x)` does
+        all(c -> c isa Union{Integer, Rational} && isfinite(c), _constants!(Number[], arg)) || return false
+        return exceeds(-arg, -lo, open) || hi !== nothing && exceeds(arg, hi, open)
     end
     function walk(ex)
         ex = safe_unwrap(ex)
         # the derivative of data can be defined where the data is not
         iscall(ex) && !(operation(ex) isa Differential) || return nothing
         op, args = operation(ex), arguments(ex)
-        if op === ifelse
-            walk(args[1])
-            branch = _if_provable(() -> selected(args[1]))
-            return branch === nothing ? nothing : walk(branch ? args[2] : args[3])
-        end
+        # only the guard is sure to be evaluated
+        op === ifelse && return walk(args[1])
         foreach(walk, args)
         exponent = op === (^) ? unwrap_const(safe_unwrap(args[2])) : nothing
-        domain = exponent isa Real && !isinteger(exponent) ? (0, nothing, false) : get(_REAL_DOMAINS, op, nothing)
+        fractional = exponent isa Rational && denominator(exponent) > 1
+        domain = fractional ? (0, nothing, false) : get(_REAL_DOMAINS, op, nothing)
         domain === nothing && return nothing
         _if_provable(() -> outside(args[1], domain)) === true &&
             throw(ArgumentError("the condition $label is undefined for every value of its facet normal and coordinates: $(Symbolics.wrap(ex)) has no finite real value"))
