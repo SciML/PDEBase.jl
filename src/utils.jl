@@ -83,10 +83,56 @@ end
 
 insert(args...) = insert!(args[1], args[2:end]...)
 
+# the symbolics `SymbolicUtils.add_worker` can add, which leaves out `TreeReal`
+const SymRealTerm = SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}
+const SafeRealTerm = SymbolicUtils.BasicSymbolic{SymbolicUtils.SafeReal}
+
 @inline function sym_dot(a, b)
+    _unmergeable(a, b) && return _long_sym_dot(a, b)
     return mapreduce((+), zip(a, b)) do (a_, b_)
         a_ * b_
     end
+end
+
+# Adding symbolic terms one at a time rebuilds the sum at every step, which is quadratic in the
+# number of terms, as for a row of a dense spectral differentiation matrix. Adding them all at
+# once orders the arithmetic differently, so it is only done when no two products can merge and
+# there is no type to promote: floating-point weights of one type, times distinct `Real` variables.
+# `b` is read more than once, so only containers that are known to return the same terms each
+# time are accepted. `a` may be any vector, such as the `SVector` of a stencil.
+const ArrayOrView{T} = Union{Vector{T}, SubArray{T, 1, <:Array}}
+
+_unmergeable(a, b) = false
+function _unmergeable(
+        a::AbstractVector{T}, b::Union{ArrayOrView{SymRealTerm}, ArrayOrView{SafeRealTerm}},
+    ) where {T <: AbstractFloat}
+    isconcretetype(T) && axes(a) == axes(b) && !Base.has_offset_axes(b) || return false
+    length(b) > 8 || return false
+    # an early repeat is usually the same object, and is found before a set is allocated
+    for i in 1:8
+        _isvariable(b[i]) && !any(j -> b[j] === b[i], 1:(i - 1)) || return false
+    end
+    seen = sizehint!(Set{eltype(b)}(), length(b))
+    for x in b
+        _isvariable(x) && !(x in seen) || return false
+        push!(seen, x)
+    end
+    return true
+end
+
+# a variable, or one called or indexed, as in `u(t)` and `u[1]`
+function _isvariable(x)
+    SymbolicUtils.symtype(x) === Real || return false
+    SymbolicUtils.issym(x) && return true
+    SymbolicUtils.isterm(x) || return false
+    op = SymbolicUtils.operation(x)
+    return op === getindex || op isa SymbolicUtils.BasicSymbolic
+end
+
+# `add_worker` is what `+(terms...)` calls, without compiling a method for each length of `terms`
+function _long_sym_dot(a, b)
+    terms = [a_ * b_ for (a_, b_) in zip(a, b)]
+    return SymbolicUtils.add_worker(SymbolicUtils.vartype(eltype(b)), terms)
 end
 
 show_verbosemode(x) = false
