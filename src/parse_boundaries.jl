@@ -684,20 +684,16 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
     return boundarymap
 end
 
-# The first match in `found`, a list of `(term, match)`, for the variable that the condition `bc` is
-# for. On the first side with a match, a derivative names that variable, or else a value, but not a
+# The match in `found`, a list of `(term, match)`, of the variable that the condition `bc` is for.
+# On the first side with a match, a derivative names that variable, or else a value, but not a
 # coefficient: `k(T) * Dx(u) ~ q` and `Dx(u) + h * (u - T) ~ 0` are conditions for `u`, in whatever
 # order Symbolics keeps the terms.
 function _own_match(found, bc, v::VariableMap)
     allequal(first(m) for (_, m) in found) && return last(first(found))
     lhs = _split_terms(first(_get_lhs_rhs(bc)))
-    function rank((term, _))
-        op = iscall(term) ? operation(term) : nothing
-        kind = op isa Union{Differential, NormalDerivative} ? 1 : haskey(v.args, op) ? 2 : 3
-        return (!any(isequal(term), lhs), kind)
-    end
-    u = first(last(argmin(rank, found)))
-    return last(found[findfirst(((_, m),) -> isequal(first(m), u), found)])
+    isvalue(term) = iscall(term) && haskey(v.args, operation(term))
+    rank((term, (_, _, order))) = (!any(isequal(term), lhs), order == 0, !isvalue(term))
+    return last(argmin(rank, found))
 end
 
 # The classifier's counterpart of the rules of `generate_boundary_matching_rules`, with the
