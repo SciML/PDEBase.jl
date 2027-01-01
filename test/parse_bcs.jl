@@ -194,19 +194,25 @@ rect_domains = [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)]
             f, g = fields[i], fields[mod1(i + 1, n)]
             append!(
                 bcs, [
-                    f(0, x, y) ~ 0, Dx(f(t, 0, y)) + f(t, 0, y) + g(t, 0, y) ~ 0, f(t, 1, y) ~ g(t, 1, y),
+                    f(0, x, y) ~ 0, Dx(f(t, 0, y)) ~ -f(t, 0, y) - g(t, 0, y), f(t, 1, y) ~ g(t, 1, y),
                     Dt(f(t, x, 0)) ~ Dy(g(t, x, 0)), f(t, x, 1) ~ f(t, x, 0),
                 ]
             )
         end
         domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
-        # `split_terms` leaves the argument of `sin` whole, so this term matches many rules.
-        nested = sin(Dx(fields[1](t, 0, y)) + sum(f(t, 0, y) for f in fields))
-        push!(bcs, nested ~ 0)
         @named many = PDESystem(eqs, bcs, domains, [t, x, y], U)
         check_equivalence(many, t)
 
+        # `split_terms` leaves the argument of `sin` whole, so this term matches many rules. The
+        # condition is for the variable whose derivative it holds.
+        nested = sin(Dx(fields[1](t, 0, y)) + sum(f(t, 0, y) for f in fields))
+        @named many = PDESystem(eqs, [bcs; nested ~ 0], domains, [t, x, y], U)
         bcs, v, orders = prepare(many, BoxBCDiscretization(t))
+        for boundarymap in (parse_bcs(bcs, v, orders), parse_bcs(bcs, v, orders, BoxBCDiscretization(t)))
+            b = last(boundarymap[operation(unwrap(U[1]))][unwrap(x)])
+            @test isequal(b.eq, bcs[end])
+            @test b.order == 1
+        end
         rules = flatten_vardict(first(PDEBase.generate_boundary_matching_rules(v, orders)))
         term = unwrap(nested)
         @test any(isequal(term), PDEBase.split_terms(bcs[end]))
@@ -223,6 +229,62 @@ rect_domains = [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)]
             [t ∈ (0, 1), x ∈ (0, 1)], [t, x], [ψ(t, x), χ(t, x)]; name = :complex_pair
         )
         check_equivalence(complex_pair, t)
+    end
+end
+
+@testset "a condition with two variables goes to the right one, whatever their names" begin
+    # each is for `f`, with its derivative of this order; `g` has a condition of its own
+    conditions = (
+        1 => (f, g) -> (1 + g(t, 1)^2) * Dx(f(t, 1)) ~ 0,
+        1 => (f, g) -> g(t, 1) * Dx(f(t, 1)) ~ 0,
+        1 => (f, g) -> Dx(f(t, 1)) + g(t, 1)^2 * f(t, 1) ~ 0,
+        1 => (f, g) -> Dx(f(t, 1)) + 2(f(t, 1) - g(t, 1)) ~ 0,
+        1 => (f, g) -> Dx(f(t, 1)) ~ 2(g(t, 1) - f(t, 1)),
+        1 => (f, g) -> Dx(f(t, 1)) + f(t, 1) + g(t, 1) ~ 0,
+        # the derivative inside another operation
+        1 => (f, g) -> sin(Dx(f(t, 1))) + g(t, 1) ~ 0,
+        1 => (f, g) -> Dx(f(t, 1))^2 + g(t, 1) ~ 0,
+        1 => (f, g) -> g(t, 1) * Dx(f(t, 1))^2 ~ 1,
+        # a coefficient that holds a derivative
+        0 => (f, g) -> f(t, 1) / (1 + Dx(g(t, 1))^2) ~ 1,
+        0 => (f, g) -> 1 / (1 + Dx(g(t, 1))^2) ~ f(t, 1),
+        0 => (f, g) -> f(t, 1) * (1 + Dx(g(t, 1))^2) ~ 1,
+        0 => (f, g) -> f(t, 1) * sqrt(1 + Dx(g(t, 1))^2) ~ 1,
+        0 => (f, g) -> f(t, 1)^2 * (1 + Dx(g(t, 1))^2) ~ 1,
+        0 => (f, g) -> (1 + g(t, 1)^2) * f(t, 1) ~ 1,
+        1 => (f, g) -> Dx(f(t, 1)) * (1 + Dx(g(t, 1))) ~ 1,
+        1 => (f, g) -> Dx(f(t, 1)) + sin(Dx(g(t, 1))) ~ 0,
+        1 => (f, g) -> g(t, 1) * (Dx(f(t, 1)) + 1) ~ 1,
+    )
+    function pair(names, condition)
+        f, g = (Symbolics.variable(name; T = Symbolics.FnType{Tuple, Real, Nothing}) for name in names)
+        pdesys = PDESystem(
+            [Dt(f(t, x)) ~ Dxx(f(t, x)), Dt(g(t, x)) ~ Dxx(g(t, x))],
+            [f(0, x) ~ 0, g(0, x) ~ 0, f(t, 0) ~ 0, g(t, 0) ~ 0, condition(f, g), Dx(g(t, 1)) ~ 1],
+            [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)], [t, x], [f(t, x), g(t, x)]; name = :pair
+        )
+        return f, g, pdesys
+    end
+    pairs_of_names = ((:u, :T), (:T, :u), (:a, :b), (:b, :a))
+    for names in pairs_of_names, (order, condition) in conditions
+        f, g, pdesys = pair(names, condition)
+        bcs, v, orders = prepare(pdesys, BoxBCDiscretization(t))
+        for boundarymap in (parse_bcs(bcs, v, orders), parse_bcs(bcs, v, orders, BoxBCDiscretization(t)))
+            upper = [
+                [b.order for b in boundarymap[operation(unwrap(h(t, x)))][unwrap(x)] if b isa PDEBase.UpperBoundary]
+                    for h in (f, g)
+            ]
+            @test upper == [[order], [1]]
+        end
+    end
+
+    # Of two values in a sum the first term decides, as before.
+    sums = (
+        (f, g) -> f(t, 1)^2 + g(t, 1) ~ 0, (f, g) -> exp(f(t, 1)) + 2g(t, 1) ~ 2,
+        (f, g) -> f(t, 1) + g(t, 1) ~ 1,
+    )
+    for names in pairs_of_names, condition in sums
+        check_equivalence(last(pair(names, condition)), t)
     end
 end
 

@@ -548,7 +548,11 @@ four-argument form dispatches on the discretization family:
 
   - `AbstractEquationSystemDiscretization` (the default): matches each condition by
     substituting interval endpoints. The key is the independent variable whose endpoint the
-    condition is on, and initial conditions are under the time variable.
+    condition is on, and initial conditions are under the time variable. A condition with
+    several dependent variables is under the one whose derivative it holds, or else whose
+    value, on its left side first. A coefficient does not count: `k(T) * Dx(u) ~ q` and
+    `u / (1 + Dx(T)^2) ~ 1` are under `u`. When two of them tie, as in `Dx(u) + Dx(T) ~ 0`
+    or `u^2 + T ~ 0`, write the one it is for alone on the left side: `Dx(u) ~ -Dx(T)`.
   - `AbstractBoxDiscretization`: the same keys and boundary objects as the default, found by
     classifying each call of a dependent variable with [`classify_call`](@ref) and
     [`location`](@ref PDEBase.location). An endpoint within the tolerance of
@@ -625,6 +629,7 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
     u_ = u__ = x_ = x__ = nothing
     isinterface = false
     interface_orders = []
+    lower = []
     # Cached because a coupled condition asks for a term's upper matches once per lower match
     upper_matches = Dict{Any, Any}()
     matches_hi(term) = get!(() -> matches(term, :hi), upper_matches, term)
@@ -634,10 +639,7 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
         # but I assume that this will always be the case where there are higher order interfaces.
         # Get the matched variables from the rule
         u_, x_, order = m
-        # Mark the boundary
-        if boundary === nothing
-            boundary = LowerBoundary(u_, t, x_, order, bc, v)
-        end
+        push!(lower, (term, m))
         # do it again for the upper end to check for periodic, but only check the current depvar and indvar
         push!(interface_orders, order)
         for term_ in setdiff(terms, [term]), m_ in matches_hi(term_)
@@ -662,13 +664,16 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
                 u__, u_, x__, x_, t, maximum(interface_orders), bc, v
             )
         end
-    end
-    # repeat for upper boundary
-    if boundary === nothing
-        for term in terms, m in matches(term, :hi)
-            u_, x_, order = m
+    elseif !isempty(lower)
+        # Mark the boundary
+        u_, x_, order = _own_match(lower, bc, v)
+        boundary = LowerBoundary(u_, t, x_, order, bc, v)
+    else
+        # repeat for upper boundary
+        upper = [(term, m) for term in terms for m in matches_hi(term)]
+        if !isempty(upper)
+            u_, x_, order = _own_match(upper, bc, v)
             boundary = UpperBoundary(u_, t, x_, order, bc, v)
-            break
         end
     end
     @assert boundary !== nothing "Boundary condition $bc is not on a boundary of the domain, or is not a valid boundary condition"
@@ -679,6 +684,62 @@ function _parse_bc!(boundarymap, bc, v::VariableMap, matches)
         push!(boundarymap[operation(boundary.u)][boundary.x], boundary)
     end
     return boundarymap
+end
+
+# The match in `found`, a list of `(term, match)`, of the variable that the condition `bc` is for.
+# On the first side with a match, a derivative names that variable, or else a value, but not a
+# coefficient: `k(T) * Dx(u) ~ q`, `Dx(u) + h * (u - T) ~ 0` and `u / (1 + Dx(T)^2) ~ 1` are
+# conditions for `u`, in whatever order Symbolics keeps the terms. A derivative on its own goes
+# before one inside another operation, and of two that tie the first term decides.
+function _own_match(found, bc, v::VariableMap)
+    allequal(first(m) for (_, m) in found) && return last(first(found))
+    lhs, rhs = _get_lhs_rhs(bc)
+    left = Set{Any}(_split_terms(lhs))
+    naming = _naming_terms!(_naming_terms!(Set{Any}(), v, lhs), v, rhs)
+    function rank((term, (_, _, order)))
+        inside = order > 0 && !_isderivative(v, term)
+        return (!(term in naming), !(term in left), order == 0, inside)
+    end
+    return last(argmin(rank, found))
+end
+
+# Whether `ex` is a dependent variable or a derivative of one, and whether it is the latter.
+_isfield(v, ex) = iscall(ex) && (haskey(v.args, operation(ex)) || _isderivative(v, ex))
+function _isderivative(v, ex)
+    return iscall(ex) && operation(ex) isa Differential && _isfield(v, only(arguments(ex)))
+end
+
+# Whether `ex` holds a sum like `1 + Dx(T)^2`, with a derivative inside its terms only.
+function _holds_scale(v, ex)
+    iscall(ex) || return false
+    operation(ex) === (+) || return any(arg -> _holds_scale(v, arg), arguments(ex))
+    terms = _split_terms(ex)
+    return !any(term -> _isderivative(v, term), terms) && any(_has_differential, terms)
+end
+
+# The factors of a product that are not a coefficient: only the derivatives of a variable if
+# there are any. Else not one like `1 + Dx(T)^2` if another one holds a variable, nor one like
+# `T^2` or `1 + T^2` next to a variable itself.
+function _naming_factors(v, factors)
+    any(ex -> _isderivative(v, ex), factors) && return filter(ex -> _isderivative(v, ex), factors)
+    rest = filter(ex -> !_holds_scale(v, ex), factors)
+    any(ex -> _holds_field(v, ex), rest) && (factors = rest)
+    any(ex -> _isfield(v, ex), factors) || return factors
+    return filter(factors) do ex
+        _has_differential(ex) || any(term -> _isfield(v, term), _split_terms(ex))
+    end
+end
+
+# Adds to `terms` those of `_split_terms(ex)` that are not in a coefficient. A denominator is
+# one.
+function _naming_terms!(terms, v, ex)
+    op = iscall(ex) ? operation(ex) : nothing
+    op === (+) || op === (-) || op === (*) || op === (/) || return push!(terms, ex)
+    args = arguments(ex)
+    op === (/) && (args = args[1:1])
+    op === (*) && (args = _naming_factors(v, args))
+    foreach(arg -> _naming_terms!(terms, v, arg), args)
+    return terms
 end
 
 # The classifier's counterpart of the rules of `generate_boundary_matching_rules`, with the
