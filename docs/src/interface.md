@@ -14,24 +14,27 @@ API for discretizer authors, not an application-level solver API.
 
 ## Contract
 
-The generic pipeline calls the hooks in this order:
+The equation-system pipeline calls the hooks in this order:
 
-1. `lower_boundaries` rewrites the boundary conditions into the form the
+1. `interface_errors(pdesys, discretization)` checks the original system before
+   anything is rewritten.
+2. `lower_boundaries` rewrites the boundary conditions into the form the
    discretizer consumes.
-2. `VariableMap(pdesys, discretization)` normalizes symbolic variables and
+3. `VariableMap(pdesys, discretization)` normalizes symbolic variables and
    domains.
-3. `interface_errors` rejects unsupported systems before work is allocated.
-4. `parse_bcs` creates the boundary map, then `check_boundarymap` validates it.
-5. `should_transform` optionally enables `transform_pde_system!`.
-6. `construct_disc_state`, `construct_discrete_space`, and
+4. `interface_errors(pdesys, v, discretization)` rejects unsupported systems that
+   need the map, before work is allocated.
+5. `parse_bcs` creates the boundary map, then `check_boundarymap` validates it.
+6. `should_transform` optionally enables `transform_pde_system!`.
+7. `construct_disc_state`, `construct_discrete_space`, and
    `construct_var_equation_mapping` create the discretizer state.
-7. `construct_differential_discretizer` precomputes derivative data.
-8. `split_ics_bcs` separates initial conditions from spatial boundary conditions.
-9. For each PDE, `get_eqvar` selects its discrete variable and
+8. `construct_differential_discretizer` precomputes derivative data.
+9. `split_ics_bcs` separates initial conditions from spatial boundary conditions.
+10. For each PDE, `get_eqvar` selects its discrete variable and
    `discretize_equation!` updates the state in place.
-10. `generate_ic_defaults` creates discrete initial values.
-11. `generate_metadata` stores data needed by the generated problem and solution.
-12. `generate_system` constructs the final symbolic system.
+11. `generate_ic_defaults` creates discrete initial values.
+12. `generate_metadata` stores data needed by the generated problem and solution.
+13. `generate_system` constructs the final symbolic system.
 
 The default methods are intentionally conservative no-ops. A production
 discretizer must override the hooks that construct its space, map, derivative
@@ -165,6 +168,7 @@ These accessors keep downstream packages independent of concrete field names:
 PDEBase.get_time
 PDEBase.get_discvars
 PDEBase.get_system_unknowns
+PDEBase.get_system_inputs
 PDEBase.get_eqvar
 PDEBase.add_metadata!
 ```

@@ -22,6 +22,8 @@ inspect the symbolic variables without selecting a discretization.
   declares it. A tuple pairing `(x, y) ∈ Ω` is entered once for each of its variables.
 - `spatial_axes`: The spatial independent variables in the order the domain list declares
   them, which is the axis order of the spatial box (see [`spatial_domain`](@ref)).
+- `declared_calls`: Cache of the calls of the dependent variable operations on the arguments in
+  `args`. [`depvar`](@ref) returns one only if it still matches, and builds the call otherwise.
 
 # Constructors
 - `VariableMap(pdesys)`: Build a map without a discretization.
@@ -50,6 +52,28 @@ struct VariableMap
     replaced_vars::Any
     domains::Any
     spatial_axes::Any
+    declared_calls::Any
+end
+
+function VariableMap(
+        ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars, domains, spatial_axes
+    )
+    return VariableMap(
+        ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars, domains, spatial_axes,
+        Dict{Any, Any}()
+    )
+end
+
+# What `depvar` builds for `op`, or `nothing` if `op` is not symbolic or calling it throws, so that
+# constructing a map never runs user code and fails only where it did without the cache.
+function _depvar_call(op, args)
+    op isa SymbolicUtils.BasicSymbolic || return nothing
+    try
+        return op(args...)
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
+    end
 end
 
 function VariableMap(ū, x̄, ps, time, intervals, args, depvar_ops, x2i, i2x, replaced_vars)
@@ -179,12 +203,13 @@ function VariableMap(pdesys, disc; replaced_vars = Dict())
     end
     nspace = length(x̄)
     args = [operation(u) => arguments(u) for u in ū]
+    declared_calls = Dict{Any, Any}(op => _depvar_call(op, a) for (op, a) in args)
     x̄2dim = [x̄[i] => i for i in 1:nspace]
     dim2x̄ = [i => x̄[i] for i in 1:nspace]
     return VariableMap(
         ū, x̄, ps, time, Dict(intervals), Dict(args),
         depvar_ops, Dict(x̄2dim), Dict(dim2x̄), replaced_vars, domains,
-        spatial_axes
+        spatial_axes, declared_calls
     )
 end
 
@@ -254,6 +279,8 @@ end
 function update_varmap!(v, newdv)
     push!(v.ū, newdv)
     merge!(v.args, Dict(operation(newdv) => arguments(newdv)))
+    op = operation(newdv)
+    v.declared_calls[op] = _depvar_call(op, v.args[op])
     return push!(v.depvar_ops, operation(safe_unwrap(newdv)))
 end
 
@@ -283,7 +310,20 @@ all_ivs(u, v::VariableMap) = v.args[operation(u)]
 
 Reconstruct dependent variable `u` with the argument ordering stored in `v`.
 """
-depvar(u, v::VariableMap) = operation(u)(v.args[operation(u)]...)
+depvar(u, v::VariableMap) = _lookup_call(operation(u), v.args, v.declared_calls)
+
+# A function barrier: the fields of `VariableMap` are untyped, and a hit must not allocate.
+function _lookup_call(op, args_map, calls)
+    args = args_map[op]
+    call = get(calls, op, nothing)
+    # `args` is shared and writable, and `op` may carry metadata the cached call's operation lacks
+    # Julia 1.10 boxes what `arguments` returns unless the call is inlined here
+    call isa typeof(op) && operation(call) === op &&
+        _identical((@inline arguments(call)), args) && return call
+    return op(args...)
+end
+
+_identical(a, b) = length(a) == length(b) && all(splat(===), zip(a, b))
 
 """
     depvars(v::VariableMap)

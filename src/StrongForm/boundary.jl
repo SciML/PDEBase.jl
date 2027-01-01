@@ -26,9 +26,9 @@ end
 _iszero(ex) = isequal(Symbolics.simplify(Num(ex)), 0)
 
 # How messages name a location or key, the same however `BoxFace` is imported.
-_where(loc::BoxFace) = "BoxFace($(loc.iv), :$(loc.side))"
-_where(loc::Piece) = string(loc.piece)
-_where(piece::BoundaryPiece) = string(piece)
+_where(loc::BoxFace) = lazy"BoxFace($(loc.iv), :$(loc.side))"
+_where(loc::Piece) = _where(loc.piece)
+_where(piece::BoundaryPiece) = lazy"$piece"
 
 # Is the call `ex` of field `f` a trace on `loc`? A call of a field that does not have the
 # coordinates `loc` fixes, such as `w(t)` or `q(t, y)` on an x-face, is at its declared
@@ -203,15 +203,16 @@ end
 
 function _slot_unrestricted(eq::Equation, face, ctx::SlotContext, slots)
     loc = _location(ctx, face)
+    label = lazy"$eq on $(_where(loc))"
     # each side is checked on its own, so a misplaced normal cannot cancel in the difference
-    foreach(side -> _check_normals_at(ctx, unwrap(side), loc, slots, "$eq on $(_where(loc))"), (eq.lhs, eq.rhs))
-    B = _slot_expression(ctx, unwrap(eq.lhs - eq.rhs), loc, slots, "$eq on $(_where(loc))")
+    foreach(side -> _check_normals_at(ctx, unwrap(side), loc, slots, label), (eq.lhs, eq.rhs))
+    B = _slot_expression(ctx, unwrap(eq.lhs - eq.rhs), loc, slots, label)
     slotset = Set(unwrap.(vcat(slots.U, slots.G, slots.X, [slots.T], slots.N, slots.P)))
     leftover = unique(_leftovers!(Any[], B, slotset, false))
     isempty(leftover) ||
         error("unresolved symbols $(Num.(leftover)) in boundary condition $eq on $(_where(loc)); declare them as parameters or register the derivative")
     if _has_facet_normal(eq.lhs) || _has_facet_normal(eq.rhs)
-        _check_literal_data((eq.lhs, eq.rhs), "$eq on $(_where(loc))")
+        _check_literal_data((eq.lhs, eq.rhs), label)
         if loc isa BoxFace
             lo, hi = ctx.intervals[loc.iv]
             values = face_normal(loc, ctx.sivs)
@@ -219,7 +220,7 @@ function _slot_unrestricted(eq::Equation, face, ctx::SlotContext, slots)
             for term in _normal_terms!(_normal_terms!(Any[], eq.lhs), eq.rhs)
                 face_rules[unwrap(term)] = values[_normal_component(term)]
             end
-            _check_sides_finite(ctx.v, (eq.lhs, eq.rhs), face_rules, "$eq on $(_where(loc))")
+            _check_sides_finite(ctx.v, (eq.lhs, eq.rhs), face_rules, label)
         else
             # checked as written: a parameter may have the name of a slot
             n = normal(loc.piece)
@@ -228,7 +229,7 @@ function _slot_unrestricted(eq::Equation, face, ctx::SlotContext, slots)
         end
         restricted = restrict_to_face(Num(B), face, ctx, slots)
         residual = Symbolics.simplify(Symbolics.expand(restricted))
-        _check_normal_has_derivative(true, _depends(residual, slots.G), _iszero(residual) && _depends(Symbolics.simplify(Symbolics.expand(Num(B))), slots.G), "$eq on $(_where(loc))")
+        _check_normal_has_derivative(true, _depends(residual, slots.G), _iszero(residual) && _depends(Symbolics.simplify(Symbolics.expand(Num(B))), slots.G), label)
     end
     return Num(B)
 end
@@ -626,12 +627,12 @@ function boundary_conditions(
     )
     rank(eq) = bcs === nothing ? 0 : something(findfirst(c -> isequal(c, eq), bcs), length(bcs) + 1)
     located = Tuple{Int, Equation, Any, Union{Int, Nothing}}[]    # (rank, condition, key, field)
-    found = Tuple{Int, Any, String}[]    # (rank, classified condition, label)
+    found = Tuple{Int, Any, LazyString}[]    # (rank, classified condition, label)
     for (op, bykey) in boundarymap, (x, bs) in bykey
         ctx.t !== nothing && isequal(x, ctx.t) && continue
         for b in bs
             if b isa InterfaceBoundary
-                isupper(b) || push!(found, (rank(b.eq), periodic_condition(b, ctx), string(b.eq)))
+                isupper(b) || push!(found, (rank(b.eq), periodic_condition(b, ctx), lazy"$(b.eq)"))
                 continue
             end
             b isa Union{LowerBoundary, UpperBoundary, PieceBoundary} ||
@@ -645,7 +646,7 @@ function boundary_conditions(
         n = _normal(loc, ctx, slots)
         Bvolume = _slot_unrestricted(eq, key, ctx, slots)
         B = restrict_to_face(Bvolume, key, ctx, slots)
-        label = "$eq on $(_where(loc))"
+        label = lazy"$eq on $(_where(loc))"
         faceflux = [restrict_to_face.(G, (key,), (ctx,), (slots,)) for G in flux]
         condition = if _depends(Bvolume, slots.G) && _iszero(B)
             e = _route_vanishing(Bvolume, flux, faceflux, n, slots, label)
@@ -668,7 +669,7 @@ function boundary_conditions(
     natural = NaturalBC{K}[c for (_, c, _) in found if c isa NaturalBC]
     periodic = PeriodicBC{K}[]
     labels = [[l for (_, c, l) in found if c isa T] for T in (EssentialBC, NaturalBC)]
-    perlabels = String[]
+    perlabels = LazyString[]
     for (_, p, l) in found
         p isa PeriodicBC || continue
         any(q -> (q.master, q.mirror, q.field) == (p.master, p.mirror, p.field), periodic) && continue
