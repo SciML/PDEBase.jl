@@ -55,14 +55,17 @@ exactly one member is free of dependent variables the pair is read as
 `0 ~ a + i b`, while a pair whose members both mention a dependent variable
 stays a real grouping. A condition with the field on the right, such as
 `exp(im*t) ~ ψ(t, 0)` or `ψ(t, 0) - exp(im*t) ~ 0`, pre-splits to the mirror
-image of these pairs and is read the same way. Pairs that could equally be a real
-grouping, such as `0 ~` data that still mentions a dependent variable or a
-hand-written `real`/`imag` pair on a system containing complex values, are
-rejected with an `ArgumentError`. On a system with no complex values, nested
-pairs such as `[u(t, 0) ~ 0, Dx(u(t, 0)) ~ 0]` or `[0 ~ u(t, 0), u(t, 1) ~ 1]`
-stay real groupings. An untyped `im*Dx(ψ(t, 1)) ~ ψ(t, 1)` on such a system
-pre-splits to the same shape and is read as real, so declare `ψ(..)::Complex`
-for conditions like it.
+image of these pairs and is read the same way. A hand-written `real`/`imag` pair
+on a system containing complex values can be ambiguous and raise an
+`ArgumentError`. On a system with no complex values, nested pairs such as
+`[u(t, 0) ~ 0, Dx(u(t, 0)) ~ 0]` or `[0 ~ u(t, 0), 1 ~ u(t, 1)]` stay real
+groupings. The latter works in either order when the left sides are free of
+dependent variables and each right side constrains a distinct call. A pair such
+as `[u(t, 0) ~ 1, 0 ~ Dx(u(t, 0))]` still raises an `ArgumentError` because it
+may be a complex split with dependent-variable data. An untyped
+`im*Dx(ψ(t, 1)) ~ ψ(t, 1)` or `1 ~ ψ(t, 1) + im*ψ(t, 0)` can produce
+the same equations as a real group. Declare `ψ(..)::Complex` to preserve
+the complex condition.
 
 When the installed Symbolics provides `Symbolics.split_complex_equation`, an
 untyped field can also opt a single boundary condition into coupled

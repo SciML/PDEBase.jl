@@ -263,14 +263,22 @@ _flip_equation(eq) = Equation(eq.rhs, eq.lhs)
 _constrains_unknown(eq, dependent_operations) =
     !(_dv_free(eq.lhs, dependent_operations) && _dv_free(eq.rhs, dependent_operations))
 
+# For `[data ~ a, 0 ~ b]`, each right side must constrain a single distinct
+# call. An unknown on the first left side can be the field of a pre-split
+# `u(...) ~ real_data + im * b` condition.
+function _independent_rhs_bc_pair(eq1, eq2, dependent_operations)
+    _dv_free(eq1.lhs, dependent_operations) || return false
+    calls1 = unique!(_dependent_variable_instances!(Any[], eq1.rhs, dependent_operations))
+    calls2 = unique!(_dependent_variable_instances!(Any[], eq2.rhs, dependent_operations))
+    return length(calls1) == 1 && length(calls2) == 1 && !isequal(only(calls1), only(calls2))
+end
+
 # A condition written with the field on the right, `exp(im*t) ~ ψ(t, 0)` or
 # `ψ(t, 0) - exp(im*t) ~ 0`, pre-splits to the mirror image `[a ~ L, b ~ 0]`
 # or `[a ~ 0, b ~ 0]` and is read the same way with its sides swapped; an
 # unmatched mirror is an ordinary real grouping such as `[u ~ 0, Dx(u) ~ 0]`.
-# A `[0 ~ a, L ~ b]` pair whose members both constrain an unknown is left for
-# `_ambiguous_presplit_bc`. Any other nested pair containing a `0 ~` member is
-# rejected: dependent-variable data behind the `0 ~` (the pre-split of e.g.
-# `L ~ i*ψ(t, 0)`) couples the fields in a way this shape does not record.
+# Zero-left pairs that could be real groups are left for `_ambiguous_presplit_bc`,
+# which can use complex evidence from all equations, including rebuilt BCs.
 function _resolve_presplit_bc_pairs(bcs, dependent_operations)
     return map(bcs) do bc
         bc isa AbstractVector || return bc
@@ -279,7 +287,10 @@ function _resolve_presplit_bc_pairs(bcs, dependent_operations)
         eq1, eq2 = bc
         if _is_zero_constant(eq2.lhs)
             rebuilt = _rebuild_presplit_pair(eq1, eq2, dependent_operations)
-            rebuilt === nothing && !_is_zero_constant(eq1.lhs) && throw(_presplit_bc_error())
+            if rebuilt === nothing && !_is_zero_constant(eq1.lhs) &&
+                    !_independent_rhs_bc_pair(eq1, eq2, dependent_operations)
+                throw(_presplit_bc_error())
+            end
             return something(rebuilt, bc)
         elseif _is_zero_constant(eq1.lhs)
             _constrains_unknown(eq1, dependent_operations) &&
@@ -295,16 +306,15 @@ function _resolve_presplit_bc_pairs(bcs, dependent_operations)
     end
 end
 
-# A same-point pair, or a `[0 ~ a, L ~ b]` pair (the pre-split of
-# `i*L ~ a + i b`), can equally be user grouping, so it is only flagged when
-# the system already shows complex values.
+# A same-point pair or a pair with zero on exactly one left side can be a
+# real group or a complex split. Reject it when the system shows complex values.
 function _ambiguous_presplit_bc(bcs, dependent_operations, complex_evidence)
     complex_evidence || return false
     for bc in bcs
         if bc isa AbstractVector
             if length(bc) == 2 && all(eq -> eq isa Equation, bc) && (
-                    _same_dependent_variable_instances(bc[1], bc[2], dependent_operations) ||
-                        _is_zero_constant(bc[1].lhs) && !_is_zero_constant(bc[2].lhs)
+                    _is_zero_constant(bc[1].lhs) != _is_zero_constant(bc[2].lhs) ||
+                        _same_dependent_variable_instances(bc[1], bc[2], dependent_operations)
                 )
                 return true
             end

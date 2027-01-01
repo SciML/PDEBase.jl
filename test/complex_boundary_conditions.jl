@@ -335,6 +335,20 @@ using Test
         @test_throws ArgumentError PDEBase.handle_complex(system)
     end
 
+    @testset "Endpoint groups still reject ambiguous or invalid zero-left pairs" begin
+        real_pde = [Dt(ψ(t, x)) ~ Dxx(ψ(t, x))]
+        distinct = [1 ~ ψ(t, 0), 0 ~ ψ(t, 1) - 2]
+        for pair in (
+                [1 ~ ψ(t, 0), 0 ~ Dx(ψ(t, 0))],
+                [1 ~ ψ(t, 0), 0 ~ ψ(t, 1) - ψ(t, 0)],
+                [1 ~ ψ(t, 0), 0 ~ sin(t)],
+            )
+            @test_throws ArgumentError split(real_pde, [pair])
+        end
+        @test_throws ArgumentError split([im * Dt(ψ(t, x)) ~ Dxx(ψ(t, x))], [distinct])
+        @test_throws ArgumentError split(real_pde, [distinct, ψ(t, 1) ~ cos(t) + im * sin(t)])
+    end
+
     @testset "Typed complex Dirichlet conditions split exactly" begin
         system = split_typed(
             [im * Dt(ψc(t, x)) ~ Dxx(ψc(t, x))],
@@ -479,6 +493,22 @@ using Test
             Reψ(t, 1) ~ 0, Imψ(t, 1) ~ 0, Reχ(t, 1) ~ 0, Imχ(t, 1) ~ 0,
         ]
         @test same_equations(PDEBase.get_bcs(normalized), expected)
+    end
+
+    @testset "Real residual endpoint groups keep the fields distinct" begin
+        @variables χ(..)
+        pair = [1 ~ ψ(t, 0), 0 ~ χ(t, 1) - 2]
+        equations = [Dt(ψ(t, x)) ~ Dxx(ψ(t, x)), Dt(χ(t, x)) ~ Dxx(χ(t, x))]
+        for group in (pair, reverse(pair))
+            system = PDESystem(equations, [group], domain, [t, x], [ψ(t, x), χ(t, x)]; name = :real_fields)
+            normalized, complexmap = PDEBase.handle_complex(system)
+            @test complexmap === nothing
+            @test same_equations(PDEBase.get_bcs(normalized), group)
+        end
+
+        coupled = [pair[1], 0 ~ χ(t, 1) - ψ(t, 1)]
+        system = PDESystem(equations, [coupled], domain, [t, x], [ψ(t, x), χ(t, x)]; name = :coupled_fields)
+        @test_throws ArgumentError PDEBase.handle_complex(system)
     end
 
     @testset "Grouped clamped beam boundary conditions stay real" begin
