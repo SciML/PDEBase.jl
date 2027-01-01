@@ -2,7 +2,7 @@ using PDEBase
 using PDEBase.StrongForm
 using PDEBase: BoxFace
 using PDEBase.StrongForm: ProductRule, Reject, SlotContext, Weighted, check_evaluable,
-    split_divergence
+    expand_strong_derivatives, has_jump, split_divergence
 using IntervalSets: var".."
 using ModelingToolkit: @named, @parameters, PDESystem, get_bcs
 using Symbolics
@@ -16,8 +16,8 @@ struct TimeDiscretization <: PDEBase.AbstractEquationSystemDiscretization
 end
 PDEBase.get_time(d::TimeDiscretization) = d.time
 
-function prepared(eqs, dvs, ivs; t = nothing, ps = Num[], bcs = Equation[])
-    @named sys = PDESystem(eqs, bcs, [iv ∈ (0.1 .. 1.0) for iv in ivs], ivs, dvs, ps)
+function prepared(eqs, dvs, ivs; t = nothing, ps = Num[], bcs = Equation[], interval = (0.1 .. 1.0))
+    @named sys = PDESystem(eqs, bcs, [iv ∈ interval for iv in ivs], ivs, dvs, ps)
     # The preprocessing `symbolic_discretize` applies before the discretizer hooks.
     PDEBase.cardinalize_eqs!(sys)
     sys, replaced = PDEBase.make_pdesys_compatible(sys)
@@ -33,6 +33,27 @@ same(a, b) = isequal(Symbolics.expand(Num(a) - Num(b)), Num(0))
 
 opaque_coefficient(x) = 1 + x^2
 @register_symbolic opaque_coefficient(x)
+
+float_coefficient(x::Float64) = x^2 - 0.25
+@register_symbolic float_coefficient(x)
+@register_derivative float_coefficient(x) 1 2x
+
+mixed_float_coefficient(x::Float64) = x^2 - 0.25
+mixed_float_coefficient(x::Float32) = x^2 + 0.75f0
+@register_symbolic mixed_float_coefficient(x)
+@register_derivative mixed_float_coefficient(x) 1 2x
+
+uniform_float_coefficient(x::Float64) = x^2 - 0.25
+uniform_float_coefficient(x::Float32) = x^2 - 0.25f0
+@register_symbolic uniform_float_coefficient(x)
+@register_derivative uniform_float_coefficient(x) 1 2x
+
+float32_coefficient(x::Float32) = x^2 - 0.25f0
+@register_symbolic float32_coefficient(x)
+@register_derivative float32_coefficient(x) 1 2x
+
+forbidden_trial(x::Float64) = error("unexpected trial evaluation")
+@register_symbolic forbidden_trial(x)
 
 @parameters k
 @variables t x y
@@ -149,9 +170,295 @@ end
     @test same(only(an.flux[1]), -(1 + s.T * s.X[1]^2) * s.G[1])
     @test same(an.remainder[1], 2s.T * s.X[1] * s.G[1])
 
-    # ifelse coefficient in divergence form
+    # ifelse coefficient in divergence form: the flux may jump, and `strong` must not
+    # expand that jump into a classical derivative that drops the interface term.
     an, _ = @test_logs analysed([Dt(U1) ~ Dx(ifelse(x < 0.5, 1.0, 3.0) * Dx(U1))], [U1], [t, x]; t)
     @test same(only(an.flux[1]), -ifelse(an.slots.X[1] < 0.5, 1.0, 3.0) * an.slots.G[1])
+    @test check_evaluable(only(an.flux[1])) === nothing
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+end
+
+@testset "Continuous ifelse coefficients keep an evaluable strong residual" begin
+    U1 = u(t, x)
+    # strong = ∂ₜu - ∂ₓ(c ∂ₓu) = ∂ₜu - c′ ∂ₓu - c ∂ₓ²u, with c and c′ taken from each branch.
+    function check_continuous(c, cfun, cprime, xs; ivs = [t, x], U = U1, y0 = 0.3)
+        an, _ = @test_logs analysed([Dt(U) ~ Dx(c * Dx(U))], [U], ivs; t)
+        @test check_evaluable(an.strong[1]) === nothing
+        s = an.slots
+        for xv in xs
+            vals = random_slot_values(an)
+            vals[s.X[1]] = xv
+            length(s.X) > 1 && (vals[s.X[2]] = y0)
+            expected = vals[s.Ud[1]] - cprime(xv) * vals[s.G[1]] - cfun(xv) * vals[s.H[1]]
+            @test slot_value(an.strong[1], vals) ≈ expected
+        end
+        return an
+    end
+
+    # A kink: continuous, with a jump only in the derivative.
+    check_continuous(ifelse(x < 0, x, 2x), xv -> xv < 0 ? xv : 2xv, xv -> xv < 0 ? 1.0 : 2.0, (-0.7, 0.6))
+    # A kink at a shifted point, with the comparison written the other way around.
+    check_continuous(ifelse(x >= 0.5, 3x - 1, x), xv -> xv >= 0.5 ? 3xv - 1 : xv, xv -> xv >= 0.5 ? 3.0 : 1.0, (0.2, 0.8))
+    check_continuous(
+        ifelse(x < 0, (1 + y)^2 + x, 1 + 2y + y^2),
+        xv -> 2.25 + min(xv, 0), xv -> xv < 0 ? 1.0 : 0.0,
+        (-0.5, 0.5); ivs = [t, x, y], U = U, y0 = 0.5
+    )
+    check_continuous(
+        ifelse(x^2 < 1, 1 - x^2, 0),
+        xv -> abs(xv) < 1 ? 1 - xv^2 : 0.0,
+        xv -> abs(xv) < 1 ? -2xv : 0.0,
+        (-0.5, 0.5, 2.0)
+    )
+    check_continuous(
+        ifelse(x^2 < 1, ifelse(x < 0, 1 + x, 1 - x), 0),
+        xv -> max(1 - abs(xv), 0),
+        xv -> abs(xv) < 1 ? -sign(xv) : 0.0,
+        (-2.0, -0.5, 0.5, 2.0)
+    )
+    check_continuous(
+        ifelse(x^2 < 1, ifelse(y < 0.5, 1 - x^2, 2 - 2x^2), 0),
+        xv -> abs(xv) < 1 ? 1 - xv^2 : 0.0,
+        xv -> abs(xv) < 1 ? -2xv : 0.0,
+        (-0.5, 0.5, 2.0); ivs = [t, x, y], U = U
+    )
+    for cond in ((x < 0.5) & (x < 0.75), (x < 0.5) | (x < 0.25))
+        check_continuous(
+            ifelse(cond, x - 0.5, 0), xv -> min(xv - 0.5, 0), xv -> xv < 0.5 ? 1 : 0,
+            (0.2, 0.6, 0.8)
+        )
+    end
+    check_continuous(
+        ifelse((x > 0) & (x < 1) & (x < 2), x * (1 - x), 0),
+        xv -> 0 < xv < 1 ? xv * (1 - xv) : 0, xv -> 0 < xv < 1 ? 1 - 2xv : 0,
+        (-0.2, 0.5, 1.5, 2.5)
+    )
+    for cond in ((x - 1)^2 < 0, (x < 0.5) & (x >= 0.5))
+        check_continuous(ifelse(cond, x, 0), _ -> 0, _ -> 0, (0.0, 0.5, 1.0, 2.0))
+    end
+    check_continuous(
+        ifelse(x^2 < 2, x^3 - 2x, 0),
+        xv -> abs(xv) < sqrt(2) ? xv^3 - 2xv : 0,
+        xv -> abs(xv) < sqrt(2) ? 3xv^2 - 2 : 0,
+        (0.5, 1.0, 2.0)
+    )
+    check_continuous(
+        ifelse(x^2 < 2, x^4 - 2x^2, 0),
+        xv -> abs(xv) < sqrt(2) ? xv^4 - 2xv^2 : 0,
+        xv -> abs(xv) < sqrt(2) ? 4xv^3 - 4xv : 0,
+        (0.5, 1.0, 2.0)
+    )
+    check_continuous(
+        ifelse(x^2 + y^2 < 1, 2 * (x^2 + y^2 - 1), 0),
+        xv -> min(2 * (xv^2 + 0.5^2 - 1), 0), xv -> xv^2 + 0.5^2 < 1 ? 4xv : 0,
+        (0.3, 0.9); ivs = [t, x, y], U = U, y0 = 0.5
+    )
+    check_continuous(
+        ifelse(x^2 < 2, sin(y)^2 + cos(y)^2 - 1, 0),
+        _ -> 0, _ -> 0, (0.5, 2.0); ivs = [t, x, y], U = U
+    )
+    check_continuous(
+        ifelse(x^2 < 2, sin(ifelse(y < 0, 1, 2))^2 + cos(ifelse(y < 0, 1, 2))^2 - 1, 0),
+        _ -> 0, _ -> 0, (0.5, 2.0); ivs = [t, x, y], U = U
+    )
+    # Equal branches.
+    check_continuous(ifelse(x < 0.5, 1 + x^2, 1 + x^2), xv -> 1 + xv^2, xv -> 2xv, (0.2, 0.8))
+    # A condition on another coordinate: the coefficient does not jump in x.
+    check_continuous(
+        ifelse(y < 0.5, x, 2x), xv -> xv, xv -> 1.0, (0.3, 0.9); ivs = [t, x, y], U = u(t, x, y)
+    )
+    check_continuous(
+        ifelse(y < 0.5, x, 2x), xv -> 2xv, xv -> 2.0, (0.3, 0.9); ivs = [t, x, y], U = u(t, x, y), y0 = 0.9
+    )
+    # A kink between a field and a coordinate.
+    U2 = u(t, x)
+    an, _ = analysed([Dt(U2) ~ Dx(ifelse(U2 < 0, U2, 2U2) * Dx(U2))], [U2], [t, x]; t)
+    @test check_evaluable(an.strong[1]) === nothing
+
+    # A jump inside a branch is still a jump, however the outer condition is written.
+    an, _ = analysed([Dt(U) ~ Dx(ifelse(y < 0.5, ifelse(x < 0.5, 1.0, 3.0), 2x) * Dx(U))], [U], [t, x, y]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    # Branches that meet nowhere on the switching surface jump.
+    an, _ = analysed([Dt(U1) ~ Dx(ifelse(x < 0, x, 2x + 1) * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+end
+
+@testset "Masked nested switches and registered coefficients" begin
+    U1 = u(t, x)
+    for c in (
+            ifelse(x < 0, ifelse(x < 0, 1, 3), 1),
+            ifelse(x < 0, 1, ifelse(x < 0, 3, 1)),
+        )
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t, interval = (-2.0 .. 2.0))
+        @test check_evaluable(an.strong[1]) === nothing
+        s = an.slots
+        for xv in (-1.0, 0.0, 1.0)
+            vals = Dict(s.X[1] => xv, s.Ud[1] => 3.0, s.G[1] => 2.0, s.H[1] => 4.0)
+            @test slot_value(an.strong[1], vals) ≈ -1.0
+        end
+    end
+    c = ifelse(x <= 0, ifelse(x < 0, 1, 3), 1)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    c = ifelse(x < 0.5, ifelse(x < 0.75, x - 0.5, 2x), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test check_evaluable(an.strong[1]) === nothing
+    s = an.slots
+    for (xv, expected) in ((0.2, 2.2), (0.6, 3.0), (0.8, 3.0))
+        vals = Dict(s.X[1] => xv, s.Ud[1] => 3.0, s.G[1] => 2.0, s.H[1] => 4.0)
+        @test slot_value(an.strong[1], vals) ≈ expected
+    end
+    c = ifelse(x < 0.5, ifelse(x < 0.25, x - 0.5, 2x), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+
+    for (offset, continuous) in ((0, true), (1, false))
+        c = ifelse(x^2 < 0.25, float_coefficient(x) + offset, 0)
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+        @test check_evaluable(only(an.flux[1])) === nothing
+        if continuous
+            @test check_evaluable(an.strong[1]) === nothing
+            s = an.slots
+            for (xv, expected) in ((0.25, 2.75), (0.75, 3.0))
+                vals = Dict(s.X[1] => xv, s.Ud[1] => 3.0, s.G[1] => 2.0, s.H[1] => 4.0)
+                @test slot_value(an.strong[1], vals) ≈ expected
+            end
+        else
+            @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+        end
+    end
+    c = ifelse(x < 0, float_coefficient(x) + 0.25, 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t, interval = (-2.0 .. 2.0))
+    @test check_evaluable(an.strong[1]) === nothing
+    s = an.slots
+    for (xv, expected) in ((-0.5, 4.0), (0.5, 3.0))
+        vals = Dict(s.X[1] => xv, s.Ud[1] => 3.0, s.G[1] => 2.0, s.H[1] => 4.0)
+        @test slot_value(an.strong[1], vals) ≈ expected
+    end
+    c = ifelse(x^2 < 0.25, mixed_float_coefficient(x), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test check_evaluable(only(an.flux[1])) === nothing
+    s = an.slots
+    @test slot_value(only(an.flux[1]), Dict(s.X[1] => 0.25f0, s.G[1] => 1.0f0)) == -0.8125
+    @test slot_value(only(an.flux[1]), Dict(s.X[1] => 0.75f0, s.G[1] => 1.0f0)) == 0
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    for (callback, points) in (
+            (uniform_float_coefficient, (0.25, 0.25f0, 0.75)),
+            (float32_coefficient, (0.25f0, 0.75f0)),
+        )
+        c = ifelse(x^2 < 0.25, callback(x), 0)
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+        @test check_evaluable(an.strong[1]) === nothing
+        s = an.slots
+        for xv in points
+            T = typeof(xv)
+            vals = Dict(s.X[1] => xv, s.Ud[1] => T(3), s.G[1] => T(2), s.H[1] => T(4))
+            expected = xv < 0.5 ? 2.75 : 3.0
+            @test slot_value(an.strong[1], vals) ≈ expected
+        end
+    end
+    identity = sin(forbidden_trial(x))^2 + cos(forbidden_trial(x))^2 - 1
+    @test !has_jump(Symbolics.unwrap(ifelse(x^2 < 0.25, identity, 0)), Symbolics.unwrap(x))
+    v = forbidden_trial(x) + ifelse(y < 0, 1, 2)
+    identity = sin(v)^2 + cos(v)^2 - 1
+    @test !has_jump(Symbolics.unwrap(ifelse(x^2 < 0.25, identity, 0)), Symbolics.unwrap(x))
+    v = ifelse(y < 0, sin(y)^2 + cos(y)^2, 1)
+    identity = forbidden_trial(x) * (v - 1)
+    @test !has_jump(Symbolics.unwrap(ifelse(x^2 < 0.25, identity, 0)), Symbolics.unwrap(x))
+    c = ifelse(3x < 1.0, float_coefficient(x), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+end
+
+@testset "Continuity must hold at every switching root" begin
+    U1 = u(t, x)
+    c = ifelse(x * U1 < 0, U1, 2U1)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    s, flux = an.slots, only(an.flux[1])
+    @test check_evaluable(flux) === nothing
+    for (xv, value) in ((-0.5, -2.0), (0.5, -4.0))
+        vals = Dict(s.X[1] => xv, s.U[1] => 2.0, s.G[1] => 1.0)
+        @test slot_value(flux, vals) == value
+    end
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+
+    for c in (ifelse(x * U1 < 0, x, 2x), ifelse(x^2 < 1, 1 - x, 0))
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+        @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    end
+
+    c = ifelse(x * U1 < 0, x * U1, 2x * U1)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test check_evaluable(an.strong[1]) === nothing
+end
+
+@testset "Undefined values at candidate switching roots" begin
+    U1 = u(t, x)
+    for (branch, expected) in ((sqrt(x), sqrt(0.25)), (log(x), log(0.25)))
+        c = ifelse(x^2 < 0.25, branch, 1)
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+        s, flux = an.slots, only(an.flux[1])
+        @test check_evaluable(flux) === nothing
+        @test slot_value(flux, Dict(s.X[1] => 0.25, s.G[1] => 1.0)) ≈ -expected
+        @test slot_value(flux, Dict(s.X[1] => 0.75, s.G[1] => 1.0)) == -1
+        @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    end
+    c = ifelse(x^2 < 0.25, sqrt(x) - sqrt(0.5), 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test check_evaluable(only(an.flux[1])) === nothing
+end
+
+@testset "Partly cancelled quotients can jump" begin
+    U1 = u(t, x)
+    for c in (
+            ifelse(x^2 < 0.25, (x^2 - 0.25) / (x + 0.5), 0),
+            ifelse(x^2 < 0.25, (x^2 - 0.25) / (x - 0.5), 0),
+            ifelse(sin(x) < 0.5, (sin(x) - 0.5) / (x - π / 6), 0),
+            ifelse(x^2 < 2, 1 - x^2, 0),
+        )
+        an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t, interval = (-2.0 .. 2.0))
+        @test check_evaluable(only(an.flux[1])) === nothing
+        @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+    end
+    c = ifelse((x < 0.5) & (x > 0.25), x - 0.5, 0)
+    an, _ = analysed([Dt(U1) ~ Dx(c * Dx(U1))], [U1], [t, x]; t)
+    @test_throws r"unevaluated derivative Differential\(X₁, 1\)" check_evaluable(an.strong[1])
+end
+
+@testset "Shared ifelse branches have bounded jump analysis" begin
+    c = x
+    for i in 1:15
+        c = ifelse(x < i, c, c + x - i)
+    end
+    ex, var = Symbolics.unwrap(c), Symbolics.unwrap(x)
+    @test !has_jump(ex, var)
+    @test (@allocated has_jump(ex, var)) < 1_000_000
+
+    branch = x
+    for i in 1:14
+        branch = ifelse(y < i, branch, branch + x - i)
+    end
+    callback_branch = Symbolics.unwrap(ifelse(x^2 < 0.25, float_coefficient(x) * branch, 0))
+    @test !has_jump(callback_branch, var)
+    @test (@allocated has_jump(callback_branch, var)) < 5_000_000
+
+    shared = Symbolics.unwrap(x + x^2)
+    variables = Symbolics.unwrap.((x, y, x))
+    dependencies = map(variables) do variable
+        cache = (; dependencies = IdDict{typeof(variable), Bool}())
+        PDEBase.StrongForm.jump_depends_on(shared, variable, cache)
+    end
+    @test dependencies == (true, false, true)
+
+    for coefficient in (1 + x^2, c)
+        residual = Symbolics.unwrap(Dx(coefficient * Dx(u(t, x))))
+        sivs = [var]
+        same_expansion = isequal(expand_strong_derivatives(residual, sivs), Symbolics.expand_derivatives(residual))
+        @test same_expansion
+        @test isequal(expand_strong_derivatives(residual, sivs), expand_strong_derivatives(residual, sivs))
+        reference = @allocated Symbolics.expand_derivatives(residual)
+        @test (@allocated expand_strong_derivatives(residual, sivs)) < 2reference + 1_000_000
+    end
 end
 
 @testset "Rejections" begin

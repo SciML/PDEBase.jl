@@ -110,6 +110,28 @@ function _leftovers!(found, ex, slotset, derivatives)
     return found
 end
 
+# Keep jump derivatives intact so classical expansion cannot drop the interface term.
+function expand_strong_derivatives(ex, sivs)
+    return first(expand_strong_derivatives(ex, sivs, IdDict{typeof(ex), Tuple{typeof(ex), Bool}}()))
+end
+
+function expand_strong_derivatives(ex, sivs, expanded)
+    iscall(ex) || return ex, false
+    return get!(expanded, ex) do
+        op = operation(ex)
+        original = arguments(ex)
+        children = map(a -> expand_strong_derivatives(a, sivs, expanded), original)
+        args = map(first, children)
+        rebuilt = all(i -> args[i] === original[i], eachindex(args)) ? ex :
+            maketerm(typeof(ex), op, args, metadata(ex))
+        protected = any(last, children)
+        op isa Differential || return rebuilt, protected
+        protected && return rebuilt, true
+        any(isequal(op.x), sivs) && has_jump(only(args), op.x) && return rebuilt, true
+        return Symbolics.expand_derivatives(rebuilt), false
+    end
+end
+
 """
     slot_volume(ctx::SlotContext, ex, slots::StateSlots; derivatives = false) -> Num
 
@@ -122,7 +144,8 @@ and the result must pass [`check_evaluable`](@ref) before code generation. Only 
 equations: a boundary equation must not be derivative-expanded while it holds traces.
 """
 function slot_volume(ctx::SlotContext, ex, slots::StateSlots; derivatives = false)
-    ex = unwrap(Symbolics.expand_derivatives(Symbolics.wrap(ex)))
+    ex = derivatives ? expand_strong_derivatives(unwrap(ex), unwrap.(ctx.sivs)) :
+        unwrap(Symbolics.expand_derivatives(Symbolics.wrap(ex)))
     out = _slot_interior(ctx, ex, slots)
     slotset = Set(unwrap.(vcat(slots.U, slots.G, slots.Ud, slots.H, slots.X, [slots.T], slots.P)))
     leftover = unique(_leftovers!(Any[], out, slotset, derivatives))
