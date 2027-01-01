@@ -430,3 +430,35 @@ param_slot(an, v, p) = an.slots.P[findfirst(isequal(Symbolics.unwrap(p)), SlotCo
         [Dt(U1) ~ Dx(Dx(U1))], [U1], [t, x], [u(0.1, x) ~ 0, u(t, 0.1)^2 ~ 1]; t
     )
 end
+
+@testset "pretty printing of StrongForm types" begin
+    @test repr(ProductRule()) == "ProductRule()"
+    @test repr(Reject()) == "Reject()"
+    @test repr(Weighted(2)) == "Weighted(2)"
+
+    an, _ = @test_logs analysed([Dt(U) ~ Dx(k * Dx(U)) + Dy(k * Dy(U)) + x * y + 1], [U], [t, x, y]; t, ps = [k])
+    s = an.slots
+    @test repr(s) == "StateSlots($(length(s.U)), $(length(s.X)), $(length(s.P)))"
+    plain_slots = repr(MIME"text/plain"(), s)
+    @test occursin("StateSlots: 1 field, 2D, 1 parameter", plain_slots)
+    @test occursin("  U: ", plain_slots) && occursin("  G: ", plain_slots)
+    @test occursin("  X: ", plain_slots) && occursin("  T: ", plain_slots)
+
+    @test startswith(repr(an), "StrongFormAnalysis{") && occursin("(1 field, 2D, 1 equation)", repr(an))
+    plain = repr(MIME"text/plain"(), an)
+    @test occursin("strong[1] = ", plain)
+    @test occursin("mass      = ", plain) && occursin("flux      = ", plain)
+    @test occursin("remainder = ", plain) && occursin("conormal  = ", plain)
+
+    @variables u1(..) u2(..) u3(..) u4(..) u5(..) u6(..)
+    six = [u1, u2, u3, u4, u5, u6]
+    an6, _ = analysed([Dt(ui(t, x)) ~ Dx(Dx(ui(t, x))) for ui in six], [ui(t, x) for ui in six], [t, x]; t)
+    io = IOBuffer()
+    show(IOContext(io, :limit => true), MIME"text/plain"(), an6)
+    limited = String(take!(io))
+    @test length(findall("strong[", limited)) == 4
+    @test occursin("⋮ (2 more equations)", limited)
+    io = IOBuffer()
+    show(IOContext(io, :limit => false), MIME"text/plain"(), an6)
+    @test length(findall("strong[", String(take!(io)))) == 6
+end

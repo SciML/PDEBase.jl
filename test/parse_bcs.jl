@@ -292,3 +292,31 @@ end
     bcs, v, orders = prepare(heat2d(mismatched, rect_domains), BoxBCDiscretization(t); lower = false)
     @test_throws ArgumentError parse_bcs(bcs, v, orders, BoxBCDiscretization(t))
 end
+
+@testset "pretty printing of parsed boundaries" begin
+    bcs, v, orders = prepare(heat1d([u(0, x) ~ 0, u(t, 0) ~ 0, Dx(u(t, 1)) ~ 1]), BoxBCDiscretization(t))
+    box = parse_bcs(bcs, v, orders, BoxBCDiscretization(t))
+    lo = only(box[operation(unwrap(u(t, x)))][unwrap(x)][1:1])
+    @test lo isa PDEBase.LowerBoundary
+    @test repr(lo) == "LowerBoundary($(lo.u), $(lo.x), $(lo.eq); order = $(lo.order))"
+    hi = box[operation(unwrap(u(t, x)))][unwrap(x)][end]
+    @test hi isa PDEBase.UpperBoundary
+    @test repr(hi) == "UpperBoundary($(hi.u), $(hi.x), $(hi.eq); order = $(hi.order))"
+
+    bcs, v, orders = prepare(heat1d([u(0, x) ~ 0, u(t, 0) ~ u(t, 1)]), BoxBCDiscretization(t))
+    periodic = parse_bcs(bcs, v, orders, BoxBCDiscretization(t))
+    ib = first(periodic[operation(unwrap(u(t, x)))][unwrap(x)])
+    @test ib isa PDEBase.InterfaceBoundary
+    @test repr(ib) == "InterfaceBoundary($(ib.u), $(ib.u2), $(ib.x), $(ib.x2), $(ib.eq))"
+
+    bcs, v, orders = prepare(
+        heat2d([u(0, x, y) ~ 0, u(t, Γ_left) ~ 0], rect_domains), BoxBCDiscretization(t); lower = false
+    )
+    pb = PDEBase.PieceBoundary(u(t, Γ_left), Γ_left, u(t, Γ_left) ~ 0, v)
+    @test pb isa PDEBase.PieceBoundary
+    @test repr(pb) ==
+        "PieceBoundary($(pb.u), $(pb.piece), $(pb.eq); $(pb.kind), order = $(pb.order))"
+    @test repr(PDEBase.Essential()) == "Essential()"
+    @test repr(PDEBase.Natural()) == "Natural()"
+    @test repr(PDEBase.Robin()) == "Robin()"
+end
