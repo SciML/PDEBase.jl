@@ -52,6 +52,16 @@ end
     @test match_flux(G[1] + exp(-1.0e6 * U^2) * G[2], G[1] - 1, s) === nothing
     # tiny coefficients must not underflow into a false proof
     @test match_flux(1.0e-200 * G[1], 1.0e-200 * (G[1] + G[2]) - 1, s) === nothing
+    # extreme coefficient ratios must not underflow or overflow the proportionality factor
+    @test symeq(match_flux(1.0e160 * G[1], 1.0e-160 * (G[1] - 1), s), 1.0e160)
+    @test symeq(match_flux(1.0e200 * G[1], 1.0e-200 * (G[1] - 1), s), 1.0e200)
+    @test symeq(match_flux(1.0e-200 * G[1], 1.0e200 * (G[1] - 1), s), 1.0e-200)
+    @test symeq(
+        match_flux(1.0e200 * (G[1] + 2 * G[2]), 1.0e-200 * (G[1] + 2 * G[2] - 1), s),
+        1.0e200
+    )
+    @test match_flux(1.0e200 * G[1], 1.0e-200 * (G[1] + G[2]) - 1.0e-200, s) === nothing
+    @test match_flux(1.0e200 * (G[1] + G[2]), 1.0e-200 * (G[1] + 2 * G[2]) - 1.0e-200, s) === nothing
     # numeric agreement only sharpens the rejection message
     @test_throws "agree numerically with the conormal of equation 1" route_natural(
         G[1] + tan(U) * G[2] - h, [[G[1] + sin(U) / cos(U) * G[2], 0]], [1, 0], s
@@ -535,4 +545,21 @@ PDEBase.get_time(d::BoxDisc) = d.t
         eq, Φ = route_natural((sum(G .* N) - 3) / (1 + N[1] + N[1]^2), [collect(G)], N, s)
         @test eq == 1 && symeq(Φ, 3)
     end
+
+    let s2 = StateSlots(1, 2, 0), g1 = s2.G[1], g2 = s2.G[2], u = s2.U[1]
+        # Rational float coefficient (covers `/` branch in `_float_exp`)
+        f_rat = match_flux((1.0e160 / (1 + u)) * g1, (1.0e-160 / (1 + u)) * (g1 - 1), s2)
+        @test f_rat !== nothing && isequal(Symbolics.simplify(Num(f_rat) - Num(1.0e160 / (1 + u))), 0)
+
+        # Subnormal and near-floatmax scales (cover `|e| > 1022` steps in `_scale_pow2`)
+        @test isequal(match_flux(1.0e10 * g1, 1.0e-320 * (g1 - 1), s2), 1.0e10)
+        @test isequal(match_flux(1.0e308 * g1, 1.0e-10 * (g1 - 1), s2), 1.0e308)
+
+        # Asymmetric multi-component mismatch (covers `δ > 0` and `e < -1022`)
+        @test match_flux(
+            1.0e-200 * g1 + 1.0e200 * g2,
+            1.0e200 * g1 + 1.0e-200 * g2 - 1.0, s2
+        ) === nothing
+    end
+
 end

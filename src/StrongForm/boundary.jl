@@ -395,6 +395,63 @@ function _check_normal_scale(Φ, B, slots, label)
     return nothing
 end
 
+# Binary exponent of top-level floating-point scale in `ex`, or `nothing` if none.
+function _float_exp(ex)
+    x = unwrap_const(unwrap(ex))
+    if x isa AbstractFloat
+        return (isfinite(x) && !iszero(x)) ? exponent(x) : nothing
+    end
+    iscall(x) || return nothing
+    op = operation(x)
+    if op === (*)
+        e = 0
+        has_float = false
+        for a in arguments(x)
+            ea = _float_exp(a)
+            if ea !== nothing
+                e += ea
+                has_float = true
+            end
+        end
+        return has_float ? e : nothing
+    elseif op === (/)
+        num, den = arguments(x)
+        en = _float_exp(num)
+        ed = _float_exp(den)
+        (en === nothing && ed === nothing) && return nothing
+        return something(en, 0) - something(ed, 0)
+    elseif op === (+)
+        es = Int[]
+        has_nonfloat = false
+        for a in arguments(x)
+            ea = _float_exp(a)
+            if ea !== nothing
+                push!(es, ea)
+            else
+                has_nonfloat = true
+            end
+        end
+        isempty(es) && return nothing
+        has_nonfloat && push!(es, 0)
+        return (minimum(es) + maximum(es)) ÷ 2
+    end
+    return nothing
+end
+
+# Exact power-of-2 scaling in safe exponent steps so intermediate factors stay normal.
+function _scale_pow2(ex, e::Int)
+    e == 0 && return ex
+    while e > 1022
+        ex = Symbolics.expand(ex * ldexp(1.0, 1022))
+        e -= 1022
+    end
+    while e < -1022
+        ex = Symbolics.expand(ex * ldexp(1.0, -1022))
+        e += 1022
+    end
+    return e == 0 ? ex : Symbolics.expand(ex * ldexp(1.0, e))
+end
+
 """
     match_flux(Φ, B, slots) -> Union{Num, Nothing}
 
@@ -410,14 +467,39 @@ function match_flux(Φ, B, slots)
     any(a -> _depends(a, g), vcat(aΦ, aB)) && return nothing
     i = findfirst(!_iszero, aΦ)
     (i === nothing || all(_iszero, aB)) && return nothing
-    λ = Symbolics.simplify(Symbolics.simplify_fractions(aB[i] / aΦ[i]))
-    _iszero(λ) && return nothing
+    eΦi = something(_float_exp(aΦ[i]), 0)
+    eBi = something(_float_exp(aB[i]), 0)
+    aΦi_s = _scale_pow2(aΦ[i], -eΦi)
+    aBi_s = _scale_pow2(aB[i], -eBi)
+    _iszero(aBi_s) && return nothing
     # Expanded and fraction-simplified so polynomial identities such as (1 + U)^2 = 1 + 2U + U^2
-    # are proven; no coefficient-by-coefficient products, which can underflow to zero.
-    all(j -> _iszero(Symbolics.simplify_fractions(Symbolics.expand(aB[j] - λ * aΦ[j]))), eachindex(g)) ||
-        return nothing
+    # are proven; power-of-2 rescaling keeps factors O(1) so extreme scales never underflow or overflow.
+    all(eachindex(g)) do j
+        j == i && return true
+        zΦ = _iszero(aΦ[j])
+        zB = _iszero(aB[j])
+        (zΦ && zB) && return true
+        (zΦ || zB) && return false
+        eΦj = something(_float_exp(aΦ[j]), 0)
+        eBj = something(_float_exp(aB[j]), 0)
+        lhs = _scale_pow2(aB[j], -eBj) * aΦi_s
+        rhs = aBi_s * _scale_pow2(aΦ[j], -eΦj)
+        δ = (eBi + eΦj) - (eBj + eΦi)
+        if δ > 0
+            lhs = _scale_pow2(lhs, -δ)
+        elseif δ < 0
+            rhs = _scale_pow2(rhs, δ)
+        end
+        return _iszero(Symbolics.simplify_fractions(Symbolics.expand(lhs - rhs)))
+    end || return nothing
     nograd = Dict(gi => 0 for gi in g)
-    return Symbolics.simplify(substitute(Φ, nograd) - substitute(B, nograd) / λ)
+    Φ0 = substitute(Φ, nograd)
+    B0 = substitute(B, nograd)
+    eB0 = something(_float_exp(B0), 0)
+    B0_s = _scale_pow2(B0, -eB0)
+    s2 = eΦi - eBi + eB0
+    ratio = Symbolics.simplify_fractions((B0_s / aBi_s) * aΦi_s)
+    return Symbolics.simplify(Φ0 - _scale_pow2(ratio, s2))
 end
 
 # Is `B` a normal derivative of one field, i.e. its gradient coefficients ∝ the normal?
