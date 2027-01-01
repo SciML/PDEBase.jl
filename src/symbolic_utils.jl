@@ -276,7 +276,53 @@ function subs_alleqs!(eqs, bcs, rules)
 end
 
 function subs_alleqs!(eqs, rules)
-    return map!(eq -> substitute(eq.lhs, rules) ~ substitute(eq.rhs, rules), eqs, eqs)
+    dict = rules isa AbstractDict ? rules : Dict(rules)
+    isempty(dict) && return map!(eq -> eq.lhs ~ eq.rhs, eqs, eqs)
+    cache = IdDict{SymbolicUtils.BasicSymbolic, SymbolicUtils.BasicSymbolic}()
+    return map!(eqs, eqs) do eq
+        return _substitute_eq_side(eq.lhs, dict, cache) ~ _substitute_eq_side(eq.rhs, dict, cache)
+    end
+end
+
+function _substitute_eq_side(expr::T, dict, cache)::T where {T <: SymbolicUtils.BasicSymbolic}
+    replacement = get(dict, expr, nothing)
+    replacement === nothing || return convert(T, unwrap(replacement))
+    iscall(expr) || return expr
+
+    return get!(cache, expr) do
+        op = operation(expr)
+        args = arguments(expr)
+        if op isa Differential
+            arg = only(args)
+            new_arg = _substitute_eq_side(arg, dict, cache)
+            new_arg === arg && return expr
+            # A symbolic complex operand uses Symbolics' componentwise derivative.
+            if SymbolicUtils.symtype(new_arg) <: Complex && !SymbolicUtils.isconst(new_arg)
+                derivative = unwrap(op(Symbolics.wrap(new_arg)))
+            else
+                derivative = op(new_arg)
+            end
+            return metadata(expr) === nothing ? derivative : metadata(derivative, metadata(expr))
+        end
+
+        SymbolicUtils.default_substitute_filter(expr) || return expr
+        new_op = if op isa SymbolicUtils.BasicSymbolic
+            unwrap_const(_substitute_eq_side(op, dict, cache))
+        else
+            get(dict, op, op)
+        end
+        new_args = nothing
+        for i in eachindex(args)
+            arg = args[i]
+            new_arg = _substitute_eq_side(arg, dict, cache)
+            if new_arg !== arg
+                new_args === nothing && (new_args = collect(T, args))
+                new_args[i] = new_arg
+            end
+        end
+        new_args === nothing && new_op === op && return expr
+        return maketerm(T, new_op, new_args === nothing ? args : new_args, metadata(expr))
+    end
 end
 
 """
@@ -591,7 +637,7 @@ function ex2term(term, v)
     exdv = last(sort(symdvs, by = u -> length(arguments(u))))
     name = Symbol("⟦" * string(term) * "⟧")
     newop = Symbolics.variable(name; T = SymbolicUtils.symtype(operation(exdv)))
-    return newop(arguments(exdv)...)
+    return safe_unwrap(newop(arguments(exdv)...))
 end
 
 """
