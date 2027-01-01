@@ -186,25 +186,40 @@ end
 
 _is_false_constant(term) = unwrap_const(safe_unwrap(term)) === false
 
-function _dependent_variable_instances!(found, term, dependent_operations)
+# Visit shared nodes once by identity, while comparing matching calls structurally.
+# A matching call can itself have another dependent call among its arguments.
+function _dependent_variable_instances!(found, visited, term, dependent_operations, limit)
     term = safe_unwrap(term)
-    if iscall(term)
-        any(op -> isequal(operation(term), op), dependent_operations) && push!(found, term)
-        foreach(arg -> _dependent_variable_instances!(found, arg, dependent_operations), arguments(term))
+    iscall(term) || return false
+    haskey(visited, term) && return false
+    visited[term] = nothing
+    op = operation(term)
+    if any(o -> isequal(op, o), dependent_operations)
+        push!(found, term)
+        length(found) == limit && return true
+    end
+    for arg in arguments(term)
+        _dependent_variable_instances!(found, visited, arg, dependent_operations, limit) && return true
+    end
+    return false
+end
+
+function _dependent_variable_instances(terms::Tuple, dependent_operations, limit = typemax(Int))
+    found = Set{SymbolicUtils.BasicSymbolic}()
+    visited = IdDict{SymbolicUtils.BasicSymbolic, Nothing}()
+    for term in terms
+        _dependent_variable_instances!(found, visited, term, dependent_operations, limit) && break
     end
     return found
 end
 
 function _same_dependent_variable_instances(eq1, eq2, dependent_operations)
-    instances(eq) = unique(
-        vcat(
-            _dependent_variable_instances!(Any[], eq.lhs, dependent_operations),
-            _dependent_variable_instances!(Any[], eq.rhs, dependent_operations)
-        )
+    first_instances = _dependent_variable_instances((eq1.lhs, eq1.rhs), dependent_operations)
+    isempty(first_instances) && return false
+    second_instances = _dependent_variable_instances(
+        (eq2.lhs, eq2.rhs), dependent_operations, length(first_instances) + 1
     )
-    first_instances, second_instances = instances(eq1), instances(eq2)
-    return !isempty(first_instances) && length(first_instances) == length(second_instances) &&
-        all(x -> any(y -> isequal(x, y), second_instances), first_instances)
+    return first_instances == second_instances
 end
 
 _is_zero_constant(term) = isequal(unwrap_const(safe_unwrap(term)), 0)
@@ -218,7 +233,7 @@ function _dv_application(term, dependent_operations)
 end
 
 _dv_free(term, dependent_operations) =
-    isempty(_dependent_variable_instances!(Any[], term, dependent_operations))
+    !iscall(safe_unwrap(term)) || isempty(_dependent_variable_instances((term,), dependent_operations, 1))
 
 const _MARKER_HINT = isdefined(Symbolics, :split_complex_equation) ?
     " or build the condition with `Symbolics.split_complex_equation`" : ""
@@ -261,16 +276,17 @@ end
 _flip_equation(eq) = Equation(eq.rhs, eq.lhs)
 
 _constrains_unknown(eq, dependent_operations) =
-    !(_dv_free(eq.lhs, dependent_operations) && _dv_free(eq.rhs, dependent_operations))
+    !isempty(_dependent_variable_instances((eq.lhs, eq.rhs), dependent_operations, 1))
 
 # For `[data ~ a, 0 ~ b]`, each right side must constrain a single distinct
 # call. An unknown on the first left side can be the field of a pre-split
 # `u(...) ~ real_data + im * b` condition.
 function _independent_rhs_bc_pair(eq1, eq2, dependent_operations)
     _dv_free(eq1.lhs, dependent_operations) || return false
-    calls1 = unique!(_dependent_variable_instances!(Any[], eq1.rhs, dependent_operations))
-    calls2 = unique!(_dependent_variable_instances!(Any[], eq2.rhs, dependent_operations))
-    return length(calls1) == 1 && length(calls2) == 1 && !isequal(only(calls1), only(calls2))
+    calls1 = _dependent_variable_instances((eq1.rhs,), dependent_operations, 2)
+    length(calls1) == 1 || return false
+    calls2 = _dependent_variable_instances((eq2.rhs,), dependent_operations, 2)
+    return length(calls2) == 1 && !(only(calls1) in calls2)
 end
 
 # A condition written with the field on the right, `exp(im*t) ~ ψ(t, 0)` or

@@ -511,6 +511,48 @@ using Test
         @test_throws ArgumentError PDEBase.handle_complex(system)
     end
 
+    @testset "Shared expressions in grouped endpoint residuals" begin
+        @variables χ(..)
+        operations = map(SymbolicUtils.operation, Symbolics.unwrap.([ψ(t, x), χ(t, x)]))
+        @test @inferred PDEBase._independent_rhs_bc_pair(
+            1 ~ ψ(t, 0) + Dx(ψ(t, 0)), 0 ~ χ(t, 1) - 2, operations
+        )
+        @test !(@inferred PDEBase._independent_rhs_bc_pair(1 ~ ψ(t, 0), 0 ~ Dx(ψ(t, 0)), operations))
+        @test !PDEBase._independent_rhs_bc_pair(1 ~ ψ(t, χ(t, 0)), 0 ~ ψ(t, 1), operations)
+
+        residual = Symbolics.unwrap(ψ(t, 0))
+        for _ in 1:20
+            parent = SymbolicUtils.term(hypot, residual, residual)
+            left, right = SymbolicUtils.arguments(parent)
+            @test left === right === residual
+            residual = parent
+        end
+        equations = [Dt(ψ(t, x)) ~ Dxx(ψ(t, x))]
+        system(group) = PDESystem(equations, [group], domain, [t, x], [ψ(t, x)]; name = :shared_bc_test)
+        distinct = [1 ~ residual, 0 ~ ψ(t, 1) - 2]
+        coupled = [distinct[1], 0 ~ ψ(t, 1) - ψ(t, 0)]
+        for group in (distinct, reverse(distinct), reverse(coupled))
+            pdesys = system(group)
+            normalized, complexmap = PDEBase.handle_complex(pdesys)
+            @test complexmap === nothing
+            @test isequal(PDEBase.get_bcs(normalized), group)
+            @test (@allocated PDEBase.handle_complex(pdesys)) < 128 * 1024
+        end
+
+        function rejects(pdesys)
+            try
+                PDEBase.handle_complex(pdesys)
+                return false
+            catch err
+                err isa ArgumentError || rethrow()
+                return true
+            end
+        end
+        pdesys = system(coupled)
+        @test rejects(pdesys)
+        @test (@allocated rejects(pdesys)) < 128 * 1024
+    end
+
     @testset "Grouped clamped beam boundary conditions stay real" begin
         @variables u(..)
         beam = [Dt(Dt(u(t, x))) ~ -Dx(Dx(Dx(Dx(u(t, x)))))]

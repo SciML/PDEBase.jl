@@ -64,8 +64,9 @@ dependent variables and each right side constrains a distinct call. A pair such
 as `[u(t, 0) ~ 1, 0 ~ Dx(u(t, 0))]` still raises an `ArgumentError` because it
 may be a complex split with dependent-variable data. An untyped
 `im*Dx(ψ(t, 1)) ~ ψ(t, 1)` or `1 ~ ψ(t, 1) + im*ψ(t, 0)` can produce
-the same equations as a real group. Declare `ψ(..)::Complex` to preserve
-the complex condition.
+the same equations as a real group. With no other complex evidence, PDEBase
+keeps the original real fields and treats the pair as two independent boundaries.
+Declare `ψ(..)::Complex` to preserve the coupled complex condition.
 
 When the installed Symbolics provides `Symbolics.split_complex_equation`, an
 untyped field can also opt a single boundary condition into coupled
