@@ -29,7 +29,7 @@ PDEBase.StrongForm.slot_volume
 PDEBase.StrongForm.check_evaluable
 ```
 
-## Boundary conditions
+## [Boundary conditions](@id strongform-boundary-conditions)
 
 `analyse` classifies each spatial boundary condition of the `parse_bcs` boundary map as
 essential (`u_f = g`), natural (the facet flux `Φ` of the one equation whose conormal flux the
@@ -52,15 +52,25 @@ a volume equation, under a derivative, on another piece than the condition's, an
 condition with no derivative of a trace (such a condition would be essential, and an essential
 condition cannot depend on the normal). The exception is a condition whose written derivative loses its gradient only because a coefficient vanishes on a degenerate box face, such as `x * n[1] * Dx(u) ~ 0` at `x = 0` for `uₜ = ∂ₓ(x∂ₓu) + ∂ᵧ²u`: it is the zero natural condition and is routed with flux `0`, while the same condition with unit diffusion is an error because the face flux stays nonzero. A derivative that vanished already with the numeric normal, such as `n[2] * Dx(u) ~ 0` on a left face, is no condition and is an error.
 
-Two more checks apply only to a condition written with `normal(Γ)`. On a piece that is not a box face,
+Three more checks apply only to a condition written with `normal(Γ)`. On a piece that is not a box face,
 an expression of the normal that multiplies the matched derivative must be provably nonzero for every
 unit normal: `(1 + n[1]^2) * NormalDerivative(Γ)(u(t, Γ)) ~ 0` is accepted, while
 `n[1] * NormalDerivative(Γ)(u(t, Γ)) ~ 0` is an error, because it imposes nothing on a facet with
 `n[1] == 0`. A side that divides by zero is an error too: on a box face with the numeric normal and
 the face coordinate put in, on any other piece when the denominator holds the normal and is not
 provably nonzero. The proof is conservative and can refuse a valid expression, such as
-`1 + n[1] + n[1]^2`. `match_flux` and `route_natural` make neither check: they match symbolically and
-do not judge where a scale vanishes or where the data is defined.
+`1 + n[1] + n[1]^2`.
+
+A `sqrt`, `log`, `log2` or `log10` whose argument is always negative is an error as well, as `sqrt(-1 - n[1]^2)`.
+On a box face the face check above already refuses it. This is a narrow check, not a validation of the data. The sign
+has to follow from even powers of facet-normal components and from signed integer constants of size at most
+`typemax(Int32)`, through sums and through products that have no sum as a factor, and the call has to appear in a side
+directly or through sums, products and negations. No value is put in for the normal or a coordinate. An even power
+of a coordinate, parameter or unknown proves nothing, since integer arithmetic can wrap it to a negative number.
+Everything else is accepted, for example `log(-1 - y^2)`, `log(-n[1]^2)`, `sqrt(-3 // 2 - n[1]^2)`,
+`acos(2 + n[1]^2)` or `exp(sqrt(-1 - n[1]^2))`, and left to the face check or the backend. `match_flux` and
+`route_natural` make none of these checks: they match symbolically and do not judge where a scale vanishes or where
+the data is defined.
 
 The conormal matching itself needs no change: in a condition
 such as the absorbing-boundary term `-n × curl E + γ n × (n × E) ~ g`, the derivative terms

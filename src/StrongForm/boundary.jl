@@ -227,6 +227,7 @@ function _slot_unrestricted(eq::Equation, face, ctx::SlotContext, slots)
             any(side -> _divides_by_normal(side, n, Any[ctx.sivs; ctx.t; _trace_calls(ctx, side)]), (eq.lhs, eq.rhs)) &&
                 error("the condition $eq on $(_where(loc)) divides by an expression of the facet normal that can vanish on a facet")
         end
+        _check_data_domains((eq.lhs, eq.rhs), label)
         restricted = restrict_to_face(Num(B), face, ctx, slots)
         residual = Symbolics.simplify(Symbolics.expand(restricted))
         _check_normal_has_derivative(true, _depends(residual, slots.G), _iszero(residual) && _depends(Symbolics.simplify(Symbolics.expand(Num(B))), slots.G), label)

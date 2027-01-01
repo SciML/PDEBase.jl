@@ -166,3 +166,48 @@ function _check_sides_finite(v, sides, rules, label)
     foreach(walk, map(unwrap, sides))
     return nothing
 end
+
+# `(s, m)` with `s * ex >= 0`, and `s * ex >= 1` if `m`, or `nothing` if the signs do not show it. Only facet-normal
+# components, which are floating or `0`/`±1`, have even powers of known sign: an integer symbol can wrap. Constants are
+# signed and at most `typemax(Int32)` in size and no sum is a factor, so integer evaluation cannot wrap either, and
+# only terms of one sign are added, so rounding, which is monotone, keeps the bound in any float precision.
+function _sign_bound(ex)
+    ex = safe_unwrap(ex)
+    c = unwrap_const(ex)
+    if c isa Number
+        c isa Signed && -typemax(Int32) <= c <= typemax(Int32) || return nothing
+        return (c < 0 ? -1 : 1, !iszero(c))
+    end
+    iscall(ex) || return nothing
+    op, args = operation(ex), arguments(ex)
+    if op === (^)
+        e = unwrap_const(safe_unwrap(args[2]))
+        return e isa Integer && e > 0 && iseven(e) && _is_facet_normal(args[1]) ? (1, false) : nothing
+    end
+    op === (+) || op === (*) || return nothing
+    op === (*) && any(a -> iscall(a) && operation(a) === (+), args) && return nothing
+    bounds = map(_sign_bound, args)
+    any(isnothing, bounds) && return nothing
+    op === (*) && return (prod(first, bounds), all(last, bounds))
+    allequal(map(first, bounds)) || return nothing
+    return (first(first(bounds)), any(last, bounds))
+end
+
+"""
+Throw an `ArgumentError` if a written side of the condition `label` takes `sqrt` or a logarithm of an argument that is
+strictly negative by sign alone, as `sqrt(-1 - n[1]^2)`. Only sums, products and negations are looked through: there
+the call is evaluated, and its error cannot be absorbed.
+"""
+function _check_data_domains(sides, label)
+    function walk(ex)
+        ex = safe_unwrap(ex)
+        iscall(ex) || return nothing
+        op, args = operation(ex), arguments(ex)
+        op in (+, *, -) && return foreach(walk, args)
+        op in (sqrt, log, log2, log10) && _sign_bound(args[1]) == (-1, true) &&
+            throw(ArgumentError(lazy"the condition $label cannot be evaluated: the argument of $(Symbolics.wrap(ex)) is always negative"))
+        return nothing
+    end
+    foreach(walk, sides)
+    return nothing
+end

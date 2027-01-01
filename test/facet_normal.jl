@@ -57,10 +57,10 @@ n = normal(Γ)
 absorbing(i, Eg = Etr(Γ), nn = n) =
     sum(nn[c] * (Dxyz[c](Eg[i]) - Dxyz[i](Eg[c])) for c in 1:3) +
     γ * (nn[i] * sum(nn[d] * Eg[d] for d in 1:3) - Eg[i]) ~ 0
-meshsystem(bcs) = PDESystem(curlcurl, bcs, meshdomains, [t, x, y, z], collect(Evol), [γ]; name = :sys)
+meshsystem(bcs, ps = [γ]) = PDESystem(curlcurl, bcs, meshdomains, [t, x, y, z], collect(Evol), ps; name = :sys)
 
-function meshanalysis(bcs)
-    sys = meshsystem(bcs)
+function meshanalysis(bcs, ps = [γ])
+    sys = meshsystem(bcs, ps)
     disc = NormalMeshDisc(t, Ref{Any}(nothing))
     @test_throws StopAtMap SciMLBase.symbolic_discretize(sys, disc)
     bmap, v = disc.captured[]
@@ -167,7 +167,7 @@ end
     for λ in (
             N[1], N[1]^2 + 2 * N[2]^2 - 1, 1 - N[1]^2, N[1]^2 + N[1]^2, (N[1] + N[2])^2, N[1]^2, 1 + N[1],
             # exact bounds: no integer overflow
-            -(2^62) - (2^62 + 1) * N[1]^2 + 2^62 * N[2]^2,
+            -(Int64(2)^62) - (Int64(2)^62 + 1) * N[1]^2 + Int64(2)^62 * N[2]^2,
             # exp is positive but has no positive lower bound: this scale is zero at N = (-1, 0)
             exp(300 * N[1]) - exp(-300),
         )
@@ -557,4 +557,63 @@ end
     vess = VariableMap(sysess, NormalBoxDisc(t))
     bmapess = boundarymap(sysess.bcs, vess, NormalBoxDisc(t))
     @test occursin("contains the facet normal but no derivative of a trace", errmsg(() -> analyse(sysess, vess, bmapess)))
+end
+
+@testset "a sqrt or log of an always negative argument is refused" begin
+    refused(f) = occursin("is always negative", string(errmsg(f)))
+    sys, v, _ = meshanalysis([absorbing(1), ics...])
+    ctx, s = SlotContext(sys, v), StateSlots(3, 3, 1)
+    dnE = NormalDerivative(Γ)(E1(t, Γ))
+    on_mesh(data) = slot_condition(dnE + n[1] * E1(t, Γ) ~ data, Γ, ctx, s)
+    for data in (
+            sqrt(-1 - n[1]^2), log(-1 - n[2]^2), log2(-1 - n[1]^4), log10(-2 - sum(n .^ 2)),
+            sqrt(-1 - 100000000 * n[1]^2), x * sqrt(-1 - n[1]^2) + 1, -log(-1 - (n[1] * n[2])^2),
+        )
+        @test refused(() -> on_mesh(data))
+    end
+    for data in (
+            sqrt(n[1]), log(1 - n[1]^2), sqrt(-n[1]^2), log(-y^2), sqrt(1 - x^2), sqrt(-1 + x^2), sqrt(-1 - γ),
+            sqrt(-3 // 2 - n[1]^2), sqrt(-1.5 - n[1]^2), (-1 - n[1]^2)^(1 // 2), (-1 - x^2)^(1 + 1 // Int64(2)^60),
+            # an even power of anything but the normal can wrap
+            log(-1 - y^2), sqrt(-1 - x^2), sqrt(-1 - (x * y)^2), sqrt((-1 - n[1]^2)^3),
+            # nor can integer constants prove anything if they are large or unsigned
+            sqrt(-Int64(2)^62 - Int64(2)^62 * n[1]^2), sqrt(typemin(Int64) - n[1]^2), sqrt(-n[1]^2 - UInt(1)),
+            sqrt(1.5f0 + n[1]^2) + 2.5f0 * y, sqrt(1.5 + x^2) + n[1],
+            # an enclosing operation can absorb the value or never ask for it
+            exp(sqrt(-1 - n[1]^2)), max(0, sqrt(-1 - n[1]^2)), ifelse(y > 5, sqrt(-1 - n[1]^2), 1.0), Dx(log(-1 - x^2)),
+        )
+        @test on_mesh(data) isa Num
+    end
+    # undefined data cannot cancel between the sides
+    undefined = sqrt(-1 - n[1]^2)
+    @test refused(() -> slot_condition(dnE + undefined ~ undefined, Γ, ctx, s))
+    # a condition without the normal is not checked
+    @test slot_condition(dnE ~ sqrt(-1 - x^2), Γ, ctx, s) isa Num
+
+    # box face, where the face check refuses the same data
+    rect = Rectangle(0.0 .. 1.0, 0.0 .. 2.0)
+    Γl = boundarypiece(rect, :left)
+    heat = Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))
+    lhs = normal(Γl)[1] * Dx(u(t, Γl))
+    boxsystem(bc, ps) = PDESystem([heat], [u(0, x, y) ~ 0, bc], [(x, y) ∈ rect, t ∈ Interval(0.0, 1.0)], [t, x, y], [u(t, x, y)], ps; name = :sys)
+    boxslot(sys, bc) = slot_condition(bc, Γl, SlotContext(sys, VariableMap(sys, NormalBoxDisc(t))), StateSlots(1, 2, 1))
+    bc = lhs ~ sqrt(-1 - normal(Γl)[1]^2)
+    boxsys = boxsystem(bc, [k => 1.0])
+    for f in (() -> to_box_bcs(boxsys; time = t), () -> boxslot(boxsys, bc))
+        @test occursin("undefined on this face", string(errmsg(f)))
+    end
+
+    # an integer parameter or coordinate can wrap its square to a negative number, so -1 - p^2 has a root
+    @parameters p::Int64
+    wrapped = Int64(2)^32 - 1
+    @test -1 - wrapped^2 == Int64(2)^33 - 2
+    psys, pv, _ = meshanalysis([absorbing(1), ics...], [γ, p])
+    pctx = SlotContext(psys, pv)
+    for data in (sqrt(-1 - p^2), log(-1 - y^2))
+        bc = lhs ~ data
+        boxsys = boxsystem(bc, [p => wrapped])
+        @test to_box_bcs(boxsys; time = t) isa PDESystem
+        @test boxslot(boxsys, bc) isa Num
+        @test slot_condition(dnE + n[1] * E1(t, Γ) ~ data, Γ, pctx, StateSlots(3, 3, 2)) isa Num
+    end
 end

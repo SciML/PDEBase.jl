@@ -19,7 +19,7 @@ using ..PDEBase: VariableMap, LowerBoundary, UpperBoundary, InterfaceBoundary, P
     Interior, BoundaryPiece, NormalDerivative, FacetNormal, classify_call, location, normal,
     substitute_traces, assert_no_traces, _has_facet_normal, _normal_component,
     _check_normal_not_differentiated, _check_normal_has_derivative, _normal_terms!, _check_literal_data,
-    _check_sides_finite
+    _check_sides_finite, _check_data_domains
 
 include("types.jl")
 include("whitelist.jl")
