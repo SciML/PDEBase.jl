@@ -25,53 +25,58 @@ pde_substitute(u(t, x), Dict(x => 0))
 ```
 """
 @inline function pde_substitute(expr, dict)
-    return _pde_sub(safe_unwrap(expr), _pde_sub_rules(dict), IdDict{Any, Any}())
+    return _pde_sub(safe_unwrap(expr), Dict(safe_unwrap(k) => safe_unwrap(v) for (k, v) in pairs(dict)))
 end
 
-_pde_sub_rules(rule::Pair) = _pde_sub_rules((rule,))
-_pde_sub_rules(rules) = Dict(safe_unwrap(k) => safe_unwrap(v) for (k, v) in rules)
-_subs_alleqs_rules(rules::AbstractDict) = rules
-_subs_alleqs_rules(rules) = _pde_sub_rules(rules)
+const _PDE_SUB_DEBUG = Ref(false)
 
-function _pde_sub(expr, dict, cache)
-    return get!(cache, expr) do
-        _pde_sub_uncached(expr, dict, cache)
-    end
-end
-
-function _pde_sub_uncached(expr, dict, cache)
-    # Keep differentiation variables symbolic.
-    expr isa Differential && return expr
-    if haskey(dict, expr)
-        return safe_unwrap(dict[expr])
+function _pde_sub(expr, dict::Dict)
+    # If expr is a Differential operator itself, don't substitute it
+    # This prevents Differential(x) from becoming Differential(constant)
+    if expr isa Differential
+        return expr
     end
 
+    # Check if expr is directly in the dict
+    # Important: check ALL keys for a match, including derivative expressions
+    for (k, v) in pairs(dict)
+        if isequal(expr, k)
+            # Found exact match - return the substitution value directly
+            if _PDE_SUB_DEBUG[] && iscall(expr) && operation(expr) isa Differential
+                println("DEBUG _pde_sub: Found derivative match")
+                println("  expr: ", expr)
+                println("  returning: ", v)
+            end
+            return v
+        end
+    end
+
+    # If it's a call expression, recurse into it
     if iscall(expr)
         op = operation(expr)
         args = arguments(expr)
-        new_op = _pde_sub(op, dict, cache)
-        new_args = nothing
-        for i in eachindex(args)
-            arg = args[i]
-            new_arg = _pde_sub(arg, dict, cache)
-            if new_arg !== arg
-                new_args === nothing && (new_args = collect(Any, args))
-                new_args[i] = new_arg
-            end
-        end
-        if new_args === nothing
-            new_op === op && return expr
-            new_args = args
-        end
 
+        # Handle operation - if it's a Differential, don't substitute inside it
         if op isa Differential
-            derivative = op(convert(typeof(expr), only(new_args)))
-            metadata(expr) === nothing && return derivative
-            return metadata(derivative, metadata(expr))
+            if _PDE_SUB_DEBUG[]
+                println("DEBUG _pde_sub: Processing Differential call (no match found in dict)")
+                println("  expr: ", expr)
+                println("  dict keys: ", collect(keys(dict)))
+            end
+            # Substitute only in the arguments (the stuff inside Dx(...))
+            # but not in the Differential operator itself
+            new_args = [_pde_sub(arg, dict) for arg in args]
+            return op(new_args...)
+        else
+            # For other operations, substitute in both operation and arguments
+            new_op = _pde_sub(op, dict)
+            new_args = [_pde_sub(arg, dict) for arg in args]
+            # Reconstruct the term
+            return maketerm(typeof(expr), new_op, new_args, metadata(expr))
         end
-        return maketerm(typeof(expr), new_op, new_args, metadata(expr))
     end
 
+    # Base case - return as-is (numbers, symbols not in dict, etc.)
     return expr
 end
 
@@ -265,28 +270,59 @@ eqs = [u ~ x]
 subs_alleqs!(eqs, [x => 1])
 ```
 """
-subs_alleqs!(eqs, bcs, rules) = _subs_alleqs!(rules, eqs, bcs)
-subs_alleqs!(eqs, rules) = _subs_alleqs!(rules, eqs)
+function subs_alleqs!(eqs, bcs, rules)
+    subs_alleqs!(eqs, rules)
+    return subs_alleqs!(bcs, rules)
+end
 
-function _subs_alleqs!(rules, batches...)
-    dict = _subs_alleqs_rules(rules)
-    if isempty(dict)
-        for eqs in batches
-            map!(eqs, eqs) do eq
-                return eq.lhs ~ eq.rhs
+function subs_alleqs!(eqs, rules)
+    dict = rules isa AbstractDict ? rules : Dict(rules)
+    isempty(dict) && return map!(eq -> eq.lhs ~ eq.rhs, eqs, eqs)
+    cache = IdDict{SymbolicUtils.BasicSymbolic, SymbolicUtils.BasicSymbolic}()
+    return map!(eqs, eqs) do eq
+        return _substitute_eq_side(eq.lhs, dict, cache) ~ _substitute_eq_side(eq.rhs, dict, cache)
+    end
+end
+
+function _substitute_eq_side(expr::T, dict, cache)::T where {T <: SymbolicUtils.BasicSymbolic}
+    replacement = get(dict, expr, nothing)
+    replacement === nothing || return convert(T, unwrap(replacement))
+    iscall(expr) || return expr
+
+    return get!(cache, expr) do
+        op = operation(expr)
+        args = arguments(expr)
+        if op isa Differential
+            arg = only(args)
+            new_arg = _substitute_eq_side(arg, dict, cache)
+            new_arg === arg && return expr
+            # A symbolic complex operand uses Symbolics' componentwise derivative.
+            if SymbolicUtils.symtype(new_arg) <: Complex && !SymbolicUtils.isconst(new_arg)
+                derivative = unwrap(op(Symbolics.wrap(new_arg)))
+            else
+                derivative = op(new_arg)
+            end
+            return metadata(expr) === nothing ? derivative : metadata(derivative, metadata(expr))
+        end
+
+        SymbolicUtils.default_substitute_filter(expr) || return expr
+        new_op = if op isa SymbolicUtils.BasicSymbolic
+            unwrap_const(_substitute_eq_side(op, dict, cache))
+        else
+            get(dict, op, op)
+        end
+        new_args = nothing
+        for i in eachindex(args)
+            arg = args[i]
+            new_arg = _substitute_eq_side(arg, dict, cache)
+            if new_arg !== arg
+                new_args === nothing && (new_args = collect(T, args))
+                new_args[i] = new_arg
             end
         end
-        return last(batches)
+        new_args === nothing && new_op === op && return expr
+        return maketerm(T, new_op, new_args === nothing ? args : new_args, metadata(expr))
     end
-    cache = IdDict{Any, Any}()
-    for eqs in batches
-        map!(eqs, eqs) do eq
-            lhs = convert(typeof(eq.lhs), _pde_sub(safe_unwrap(eq.lhs), dict, cache))
-            rhs = convert(typeof(eq.rhs), _pde_sub(safe_unwrap(eq.rhs), dict, cache))
-            return lhs ~ rhs
-        end
-    end
-    return last(batches)
 end
 
 """

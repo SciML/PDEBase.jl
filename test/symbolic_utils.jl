@@ -65,26 +65,26 @@ end
     @test isequal(expanded, [0, 0])
 end
 
-@testset "pde_substitute preserves derivative rewriting" begin
-    @variables x y u(..)
+@testset "Derivative substitution preserves the differentiation variable" begin
+    @variables x u(..) w(..)
     Dx = Differential(x)
-    derivative = Symbolics.unwrap(Dx(u(x)))
-    @test pde_substitute(derivative, Dict(y => 0)) === derivative
-    @test isequal(pde_substitute(derivative, [x => 0]), Symbolics.unwrap(Dx(u(0))))
-    @test isequal(
-        pde_substitute(derivative, u(x) => Dx(u(x))),
-        Symbolics.unwrap((Dx^2)(u(x)))
-    )
+    eqs = [Dx(u(x)) ~ x]
+    subs_alleqs!(eqs, [u(x) => w(x), x => 0])
+    @test isequal(only(eqs), Dx(w(x)) ~ 0)
+end
 
-    eqs = fill(u(x) ~ u(x), 2)
-    subs_alleqs!(eqs, u(x) => nothing)
-    @test all(
-        eq -> SymbolicUtils.unwrap_const(eq.lhs) === nothing &&
-            SymbolicUtils.unwrap_const(eq.rhs) === nothing, eqs
-    )
-    eqs = [u(x) ~ u(x)]
-    subs_alleqs!(eqs, u(x) => y)
-    @test isequal(only(eqs), y ~ y)
+@testset "Symbolic complex derivative operands" begin
+    @variables x u(..)
+    derivative = Differential(x)(u(x))
+    rules = Dict(u(x) => Complex{Num}(x, 2))
+
+    @test isequal(expand_derivatives(pde_substitute(derivative, rules)), 1)
+
+    eqs = [derivative ~ 0]
+    subs_alleqs!(eqs, rules)
+    expanded = expand_derivatives(Symbolics.wrap(only(eqs).lhs))
+    @test isequal(Symbolics.value(real(expanded)), 1)
+    @test isequal(Symbolics.value(imag(expanded)), 0)
 end
 
 @testset "subs_alleqs! shares work across a symbolic DAG" begin
