@@ -186,25 +186,40 @@ end
 
 _is_false_constant(term) = unwrap_const(safe_unwrap(term)) === false
 
-function _dependent_variable_instances!(found, term, dependent_operations)
+# Visit shared nodes once by identity, while comparing matching calls structurally.
+# A matching call can itself have another dependent call among its arguments.
+function _dependent_variable_instances!(found, visited, term, dependent_operations, limit)
     term = safe_unwrap(term)
-    if iscall(term)
-        any(op -> isequal(operation(term), op), dependent_operations) && push!(found, term)
-        foreach(arg -> _dependent_variable_instances!(found, arg, dependent_operations), arguments(term))
+    iscall(term) || return false
+    haskey(visited, term) && return false
+    visited[term] = nothing
+    op = operation(term)
+    if any(o -> isequal(op, o), dependent_operations)
+        push!(found, term)
+        length(found) == limit && return true
+    end
+    for arg in arguments(term)
+        _dependent_variable_instances!(found, visited, arg, dependent_operations, limit) && return true
+    end
+    return false
+end
+
+function _dependent_variable_instances(terms::Tuple, dependent_operations, limit = typemax(Int))
+    found = Set{SymbolicUtils.BasicSymbolic}()
+    visited = IdDict{SymbolicUtils.BasicSymbolic, Nothing}()
+    for term in terms
+        _dependent_variable_instances!(found, visited, term, dependent_operations, limit) && break
     end
     return found
 end
 
 function _same_dependent_variable_instances(eq1, eq2, dependent_operations)
-    instances(eq) = unique(
-        vcat(
-            _dependent_variable_instances!(Any[], eq.lhs, dependent_operations),
-            _dependent_variable_instances!(Any[], eq.rhs, dependent_operations)
-        )
+    first_instances = _dependent_variable_instances((eq1.lhs, eq1.rhs), dependent_operations)
+    isempty(first_instances) && return false
+    second_instances = _dependent_variable_instances(
+        (eq2.lhs, eq2.rhs), dependent_operations, length(first_instances) + 1
     )
-    first_instances, second_instances = instances(eq1), instances(eq2)
-    return !isempty(first_instances) && length(first_instances) == length(second_instances) &&
-        all(x -> any(y -> isequal(x, y), second_instances), first_instances)
+    return first_instances == second_instances
 end
 
 _is_zero_constant(term) = isequal(unwrap_const(safe_unwrap(term)), 0)
@@ -218,7 +233,7 @@ function _dv_application(term, dependent_operations)
 end
 
 _dv_free(term, dependent_operations) =
-    isempty(_dependent_variable_instances!(Any[], term, dependent_operations))
+    !iscall(safe_unwrap(term)) || isempty(_dependent_variable_instances((term,), dependent_operations, 1))
 
 const _MARKER_HINT = isdefined(Symbolics, :split_complex_equation) ?
     " or build the condition with `Symbolics.split_complex_equation`" : ""
@@ -261,16 +276,25 @@ end
 _flip_equation(eq) = Equation(eq.rhs, eq.lhs)
 
 _constrains_unknown(eq, dependent_operations) =
-    !(_dv_free(eq.lhs, dependent_operations) && _dv_free(eq.rhs, dependent_operations))
+    !isempty(_dependent_variable_instances((eq.lhs, eq.rhs), dependent_operations, 1))
+
+# For `[data ~ a, 0 ~ b]`, each right side must constrain a single distinct
+# call. An unknown on the first left side can be the field of a pre-split
+# `u(...) ~ real_data + im * b` condition.
+function _independent_rhs_bc_pair(eq1, eq2, dependent_operations)
+    _dv_free(eq1.lhs, dependent_operations) || return false
+    calls1 = _dependent_variable_instances((eq1.rhs,), dependent_operations, 2)
+    length(calls1) == 1 || return false
+    calls2 = _dependent_variable_instances((eq2.rhs,), dependent_operations, 2)
+    return length(calls2) == 1 && !(only(calls1) in calls2)
+end
 
 # A condition written with the field on the right, `exp(im*t) ~ ψ(t, 0)` or
 # `ψ(t, 0) - exp(im*t) ~ 0`, pre-splits to the mirror image `[a ~ L, b ~ 0]`
 # or `[a ~ 0, b ~ 0]` and is read the same way with its sides swapped; an
 # unmatched mirror is an ordinary real grouping such as `[u ~ 0, Dx(u) ~ 0]`.
-# A `[0 ~ a, L ~ b]` pair whose members both constrain an unknown is left for
-# `_ambiguous_presplit_bc`. Any other nested pair containing a `0 ~` member is
-# rejected: dependent-variable data behind the `0 ~` (the pre-split of e.g.
-# `L ~ i*ψ(t, 0)`) couples the fields in a way this shape does not record.
+# Zero-left pairs that could be real groups are left for `_ambiguous_presplit_bc`,
+# which can use complex evidence from all equations, including rebuilt BCs.
 function _resolve_presplit_bc_pairs(bcs, dependent_operations)
     return map(bcs) do bc
         bc isa AbstractVector || return bc
@@ -279,7 +303,10 @@ function _resolve_presplit_bc_pairs(bcs, dependent_operations)
         eq1, eq2 = bc
         if _is_zero_constant(eq2.lhs)
             rebuilt = _rebuild_presplit_pair(eq1, eq2, dependent_operations)
-            rebuilt === nothing && !_is_zero_constant(eq1.lhs) && throw(_presplit_bc_error())
+            if rebuilt === nothing && !_is_zero_constant(eq1.lhs) &&
+                    !_independent_rhs_bc_pair(eq1, eq2, dependent_operations)
+                throw(_presplit_bc_error())
+            end
             return something(rebuilt, bc)
         elseif _is_zero_constant(eq1.lhs)
             _constrains_unknown(eq1, dependent_operations) &&
@@ -295,16 +322,15 @@ function _resolve_presplit_bc_pairs(bcs, dependent_operations)
     end
 end
 
-# A same-point pair, or a `[0 ~ a, L ~ b]` pair (the pre-split of
-# `i*L ~ a + i b`), can equally be user grouping, so it is only flagged when
-# the system already shows complex values.
+# A same-point pair or a pair with zero on exactly one left side can be a
+# real group or a complex split. Reject it when the system shows complex values.
 function _ambiguous_presplit_bc(bcs, dependent_operations, complex_evidence)
     complex_evidence || return false
     for bc in bcs
         if bc isa AbstractVector
             if length(bc) == 2 && all(eq -> eq isa Equation, bc) && (
-                    _same_dependent_variable_instances(bc[1], bc[2], dependent_operations) ||
-                        _is_zero_constant(bc[1].lhs) && !_is_zero_constant(bc[2].lhs)
+                    _is_zero_constant(bc[1].lhs) != _is_zero_constant(bc[2].lhs) ||
+                        _same_dependent_variable_instances(bc[1], bc[2], dependent_operations)
                 )
                 return true
             end

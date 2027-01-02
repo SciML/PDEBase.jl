@@ -101,6 +101,28 @@ end
     @test same_map(boundarymap, CAPTURED[])
 end
 
+@testset "Grouped real endpoint conditions parse in either order" begin
+    domains = [x ∈ Interval(0.0, 1.0)]
+    poisson = [Dx(Dx(u(x))) ~ 2]
+    disc = AccessorBoxDiscretization(nothing)
+
+    for (left, right, order) in ((1.0 ~ u(0.0), 0 ~ u(1.0) - 2.0, 0), (0 ~ u(0.0) - 1, 2 ~ Dx(u(1.0)), 1))
+        for bcs in ([left, right], [[right, left]], [[left, right]])
+            @testset "$(bcs)" begin
+                @named pdesys = PDESystem(poisson, bcs, domains, [x], [u(x)])
+                (; boundarymap, complexmap) = parsed_boundary_map(pdesys, disc)
+                @test complexmap === nothing
+                boundaries = boundarymap[operation(unwrap(u(x)))][unwrap(x)]
+                @test length(boundaries) == 2
+                lower = only(b for b in boundaries if b isa LowerBoundary)
+                upper = only(b for b in boundaries if b isa PDEBase.UpperBoundary)
+                @test isequal((lower.eq, upper.eq), (left, right))
+                @test (lower.order, upper.order) == (0, order)
+            end
+        end
+    end
+end
+
 @testset "parsed_boundary_map and analyse on the explicit and the lazy heat equation" begin
     U = u(t, x, y)
     domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
